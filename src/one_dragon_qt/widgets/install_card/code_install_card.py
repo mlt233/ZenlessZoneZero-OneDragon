@@ -34,6 +34,8 @@ class CodeInstallCard(BaseInstallCard):
         )
 
         self.updated: bool = False  # 是否已经更新了
+        self.install_btn.setEnabled(False)
+        self.install_btn.setText(gt('已禁用'))
 
     @property
     def last_sync_status(self) -> GitSyncStatus:
@@ -44,10 +46,10 @@ class CodeInstallCard(BaseInstallCard):
         self,
         progress_callback: Callable[[float, str], None],
     ) -> tuple[bool, str]:
-        """同步代码，并保存用于界面提示的 Git 状态。"""
-        status, message = self.ctx.git_service.fetch_latest_code(progress_callback)
-        self._last_sync_status = status
-        return status in (GitSyncStatus.SUCCESS, GitSyncStatus.UP_TO_DATE), message
+        """应用内手动同步代码已禁用，避免覆盖本地修改。"""
+        _ = progress_callback
+        self._last_sync_status = GitSyncStatus.UP_TO_DATE
+        return False, gt('已禁用应用内代码同步')
 
     def on_git_branch_changed(self, index: int) -> None:
         self.ctx.env_config.git_branch = self.git_branches[index].value

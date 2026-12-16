@@ -316,7 +316,7 @@ class ResourceManagementInterface(VerticalScrollInterface):
         content_widget.add_widget(self.download_settings_group)
 
         self.download_items_group = SettingCardGroup('更新与下载')
-        self.download_items_group.addSettingCard(self.code_card)
+        # 已移除应用内手动代码同步卡片，避免误点覆盖本地源码修改
         self.launcher_opt = LauncherDownloadCard(self.ctx)
         self.launcher_opt.use_download_queue(
             self.download_queue,
@@ -658,9 +658,8 @@ class ResourceManagementInterface(VerticalScrollInterface):
         self._update_developer_visibility()
 
     def _start_code_sync(self) -> None:
-        """从摘要卡片开始代码同步。"""
-        self._update_code_header(gt('同步中'))
-        self.code_card.start_progress()
+        """应用内代码同步已禁用。"""
+        self._update_code_header(gt('已禁用'))
 
     def _update_code_header(self, status: str) -> None:
         """刷新摘要卡片中的分支和同步状态。"""

@@ -298,10 +298,10 @@ class EnvConfig(YamlConfig):
     @property
     def auto_update_code(self) -> bool:
         """
-        自动更新
+        自动更新（默认关闭，防止覆盖本地改动）
         :return:
         """
-        return self.get('auto_update_code', True)
+        return self.get('auto_update_code', False)
 
     @auto_update_code.setter
     def auto_update_code(self, new_value: bool) -> None:

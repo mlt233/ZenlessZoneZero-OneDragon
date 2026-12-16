@@ -349,35 +349,9 @@ def execute_python_script(
         return False
 
 def fetch_latest_code(ctx: OneDragonEnvContext) -> None:
-    """
-    获取最新代码
-    """
-    if not ctx.env_config.auto_update_code:
-        print_message(gt('未开启代码自动更新，跳过'), "INFO")
-        return
-    _configure_runtime_logger()
-    from one_dragon.envs.git_service import GitSyncStatus
-
-    progress_callback = create_git_progress_callback()
-    status, message = ctx.git_service.fetch_latest_code(progress_callback=progress_callback)
-    if status in (GitSyncStatus.SUCCESS, GitSyncStatus.UP_TO_DATE):
-        level = 'PASS'
-    elif status is GitSyncStatus.RUNTIME_INCOMPATIBLE:
-        message = f'{message}, {gt("继续使用当前版本")}'
-        level = 'WARNING'
-    elif status is GitSyncStatus.BUILTIN_TAG_UNAVAILABLE:
-        message = f'{message}, {gt("继续使用内置版本")}'
-        level = 'WARNING'
-    elif status in (GitSyncStatus.REMOTE_UNAVAILABLE, GitSyncStatus.LOCAL_CHANGES):
-        message = f'{message}, {gt("继续使用当前版本")}'
-        level = 'WARNING'
-    elif status is GitSyncStatus.LOCAL_UPDATE_FAILED:
-        message = f'{message}, {gt("请重新运行启动器；仍然失败时请重新安装")}'
-        level = 'ERROR'
-    else:
-        message = f'{message}, {gt("请查看日志后重试")}'
-        level = 'ERROR'
-    print_message(message, level)
+    """启动器已禁用启动期自动同步远程代码，避免覆盖本地修改。"""
+    _ = ctx
+    print_message('启动器已禁用自动同步代码，跳过', "INFO")
 
 
 def sync_dependencies(ctx: OneDragonEnvContext) -> None:
@@ -406,7 +380,6 @@ def run_python(
         from one_dragon.base.operation.one_dragon_env_context import OneDragonEnvContext
         ctx = OneDragonEnvContext(prefer_bundled_config=True)
         configure_environment(ctx, cwd)
-        fetch_latest_code(ctx)
         sync_dependencies(ctx)
         window_detected = execute_python_script(ctx, app_path, no_windows, args, piped)
     except SystemExit as e:
