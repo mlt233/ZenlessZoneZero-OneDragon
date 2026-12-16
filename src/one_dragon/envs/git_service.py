@@ -632,12 +632,9 @@ class GitService:
 
         if remote_name in repo.remotes.names():
             remote = repo.remotes[remote_name]
-            if remote.url == remote_url:
-                return remote
-
-            log.info(f'更新远程仓库地址: {remote.url} -> {remote_url}')
-            repo.remotes.set_url(remote_name, remote_url)
-            return repo.remotes[remote_name]
+            if remote.url != remote_url:
+                log.info(f'已禁止覆盖本地远程仓库地址，保留现有 {remote_name}: {remote.url}')
+            return remote
 
         log.info(f'创建远程仓库: {remote_name} -> {remote_url}')
         repo.remotes.create(remote_name, remote_url)
@@ -684,16 +681,8 @@ class GitService:
         return candidates[0][1]
 
     def _restore_origin(self) -> bool:
-        """将当前本地 remote 恢复为项目主仓库 HTTPS 地址。"""
-        primary_url = self._get_repository_url(self.repo_config.primary_repository, use_gh_proxy=False)
-        if not primary_url:
-            return False
-        try:
-            self._ensure_remote(primary_url)
-            return True
-        except Exception:
-            log.error('恢复主仓库远程地址失败', exc_info=True)
-            return False
+        """保留用户现有本地 remote 配置，不再强制改回官方主仓库地址。"""
+        return True
 
     @contextlib.contextmanager
     def _temporary_fetch_timeout(self) -> Iterator[None]:
@@ -1801,15 +1790,9 @@ class GitService:
 
     def update_remote(self) -> None:
         """
-        更新remote
+        已禁用自动修改本地 remote，避免覆盖用户 Fork 仓库地址
         """
-        if not self.check_repo_exists():
-            return
-
-        try:
-            self._ensure_remote()
-        except Exception:
-            log.error('更新远程仓库地址失败', exc_info=True)
+        log.info('已禁用修改本地 Git 远程仓库地址')
 
     def reset_to_commit(self, commit_id: str) -> tuple[bool, str]:
         """
@@ -1852,22 +1835,20 @@ class GitService:
             return '', ''
 
         heads = None
-        try:
-            for repository, repository_url in self._get_repository_candidates():
-                repository_name = self._get_repository_item(repository).ui_text
-                try:
-                    remote = self._ensure_remote(repository_url)
-                    callbacks = self._create_fetch_callbacks(None, 0.0, 1.0)
-                    with self._temporary_fetch_timeout():
-                        heads = remote.list_heads(callbacks=callbacks, proxy=self._get_proxy_address())
-                    log.info(f'标签查询使用代码源: {repository_name}')
-                    break
-                except Exception:
-                    log.warning(f'代码源 {repository_name} 获取标签失败，尝试下一个代码源', exc_info=True)
-        finally:
-            restored = self._restore_origin()
+        repo = self._open_repo()
+        for repository, repository_url in self._get_repository_candidates():
+            repository_name = self._get_repository_item(repository).ui_text
+            try:
+                remote = repo.remotes.create_anonymous(repository_url)
+                callbacks = self._create_fetch_callbacks(None, 0.0, 1.0)
+                with self._temporary_fetch_timeout():
+                    heads = remote.list_heads(callbacks=callbacks, proxy=self._get_proxy_address())
+                log.info(f'标签查询使用代码源: {repository_name}')
+                break
+            except Exception:
+                log.warning(f'代码源 {repository_name} 获取标签失败，尝试下一个代码源', exc_info=True)
 
-        if heads is None or not restored:
+        if heads is None:
             log.error('获取最新标签失败')
             return '', ''
 

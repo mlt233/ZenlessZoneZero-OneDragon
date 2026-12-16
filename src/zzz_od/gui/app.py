@@ -1,6 +1,15 @@
-try:
-    import sys
+import os
+import sys
+from pathlib import Path
 
+# 源码运行或 UAC 提权重启时自动确保 src 目录在 sys.path 中，避免丢失 PYTHONPATH
+_SRC_DIR = str(Path(__file__).resolve().parents[2])
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+if not os.environ.get("PYTHONPATH"):
+    os.environ["PYTHONPATH"] = _SRC_DIR
+
+try:
     from PySide6.QtCore import Qt, QThread, QTimer, Signal
     from PySide6.QtGui import QCloseEvent
     from PySide6.QtWidgets import QApplication
@@ -291,8 +300,37 @@ except Exception:
     _init_error = f"启动一条龙失败，报错信息如下:\n{stack_trace}"
 
 
+def _ensure_admin_privileges() -> None:
+    """在 Windows 上自动检测管理员权限；未提权时通过 UAC 重新启动，确保游戏热键与键鼠输入不被 UIPI 拦截。"""
+    if sys.platform != "win32" or "--no-admin" in sys.argv:
+        return
+
+    try:
+        import pyuac
+    except Exception:
+        return
+
+    if pyuac.isUserAdmin():
+        return
+
+    script_path = str(Path(__file__).resolve())
+    cmd_line = [sys.executable, script_path, *sys.argv[1:]]
+    try:
+        pyuac.runAsAdmin(cmdLine=cmd_line, wait=False)
+        sys.exit(0)
+    except Exception as err:
+        print(f"请求管理员权限失败或已取消，将继续以当前权限运行（游戏快捷键与前台键鼠可能失效）: {err}")
+
+
 # 初始化应用程序，并启动主窗口
 def main() -> None:
+    _ensure_admin_privileges()
+
+    # UAC 提权后默认工作目录可能落在 System32，切换回项目根目录
+    repo_root = Path(_SRC_DIR).parent
+    if repo_root.is_dir():
+        os.chdir(repo_root)
+
     if _init_error is not None:
         # 显示错误弹窗，询问用户是否打开排障文档
         error_message = f"启动一条龙失败,报错信息如下:\n{stack_trace}\n\n是否打开排障文档查看解决方案?"

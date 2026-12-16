@@ -64,6 +64,8 @@ class AppRunner(QThread):
 
 class AppRunInterface(VerticalScrollInterface):
 
+    _key_press_signal = Signal(str)
+
     def __init__(
         self,
         ctx: OneDragonContext,
@@ -83,6 +85,7 @@ class AppRunInterface(VerticalScrollInterface):
         )
         self.ctx: OneDragonContext = ctx
         self.app_id: str = app_id
+        self._key_press_signal.connect(self._handle_key_press_on_main_thread)
 
     def get_content_widget(self) -> QWidget:
         content_widget = QWidget()
@@ -149,10 +152,13 @@ class AppRunInterface(VerticalScrollInterface):
 
     def _on_key_press(self, event: ContextEventItem) -> None:
         """
-        按键监听
+        按键监听（在后台键盘监听线程触发，通过 Qt 信号切回主线程执行）
         """
-        key: str = event.data
-        if key == self.ctx.key_start_running and self.ctx.run_context.is_context_stop:
+        if event.data is not None:
+            self._key_press_signal.emit(str(event.data))
+
+    def _handle_key_press_on_main_thread(self, key: str) -> None:
+        if key.lower() == self.ctx.key_start_running.lower() and self.ctx.run_context.is_context_stop:
             self._on_start_clicked()
 
     def run_app(self) -> None:

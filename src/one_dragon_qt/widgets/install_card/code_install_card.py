@@ -92,26 +92,12 @@ class CodeInstallCard(BaseInstallCard):
 
     def get_display_content(self) -> tuple[QIcon, str]:
         """
-        获取需要显示的状态，由子类自行实现
+        获取需要显示的状态（已禁用联网检查远端分支，避免触发后台 git fetch）
         :return: 显示的图标、文本
         """
         current_branch = self.ctx.git_service.get_current_branch()
-        target_branch = self.ctx.git_service.get_target_branch()
         if current_branch is None:
             return FluentIcon.INFO.icon(color=FluentThemeColor.RED.value), gt('未同步代码')
-        elif current_branch != target_branch:
-            icon = FluentIcon.INFO.icon(color=FluentThemeColor.GOLD.value)
-            msg = f"{gt('当前分支')}: {current_branch}; {gt('建议分支')}: {target_branch}; {gt('不自动同步')}"
-            return icon, msg
-        else:
-            latest, msg = self.ctx.git_service.is_current_branch_latest()
-            if latest:
-                icon = FluentIcon.INFO.icon(color=FluentThemeColor.DEFAULT_BLUE.value)
-                msg = f"{gt('代码已同步')}" + ' ' + self.ctx.env_config.git_branch
-            else:
-                icon = FluentIcon.INFO.icon(color=FluentThemeColor.GOLD.value)
-
-            if self.updated:
-                msg += ' ' + gt('更新后需重启脚本生效。如不能运行，请更新启动器')
-
-            return icon, msg
+        icon = FluentIcon.INFO.icon(color=FluentThemeColor.DEFAULT_BLUE.value)
+        msg = f"{gt('当前分支')}: {current_branch}（{gt('已禁用应用内代码同步')}）"
+        return icon, msg

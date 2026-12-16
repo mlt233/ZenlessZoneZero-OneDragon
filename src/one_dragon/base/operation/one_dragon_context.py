@@ -513,11 +513,12 @@ class OneDragonContext(ContextEventBus, OneDragonEnvContext):
         :return:
         """
         # log.info('按键 %s' % key)
-        if key == self.key_start_running:
+        key_lower = key.lower()
+        if key_lower == self.key_start_running.lower():
             self.run_context.switch_context_pause_and_run()
-        elif key == self.key_stop_running:
+        elif key_lower == self.key_stop_running.lower():
             self.run_context.stop_running()
-        elif key == self.key_screenshot:
+        elif key_lower == self.key_screenshot.lower():
             self.screenshot_and_save_debug(self.env_config.copy_screenshot)
 
         self.dispatch_event(ContextKeyboardEventEnum.PRESS.value, key)
