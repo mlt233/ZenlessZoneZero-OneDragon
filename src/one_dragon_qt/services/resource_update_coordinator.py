@@ -96,13 +96,7 @@ class ResourceUpdateCoordinator(QObject):
         self._check_interval: float = 300
         self._checks_started: bool = False
 
-        self._register_check(
-            _ResourceCheck(
-                check_id='launcher',
-                check_update=self.ctx.update_service.is_launcher_update_available,
-                build_specs=self._build_launcher_specs,
-            )
-        )
+        # 已关闭启动器自动检查版本更新，避免源码开发模式下弹出启动器更新提示
         self._register_check(
             _ResourceCheck(
                 check_id='project_models',

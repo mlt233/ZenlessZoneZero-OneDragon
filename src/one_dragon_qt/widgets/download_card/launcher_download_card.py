@@ -199,36 +199,14 @@ class LauncherDownloadCard(ZipDownloaderSettingCard):
             self.combo_box.setDisabled(True)
             return
 
-        # 启用下拉框
-        self.combo_box.setEnabled(True)
-
-        # 检查版本检查线程状态
-        is_checking = self.version_checker.isRunning()
-
-        # 检查是否需要启动版本检查
-        need_check = (
-            self.current_version is None  # 当前版本未检查
-            or self.latest_stable is None  # 稳定版未检查
-            or self.latest_beta is None  # 测试版未检查
+        # 已关闭启动器自动检查版本，不再联网查询远端版本信息
+        self.combo_box.setEnabled(False)
+        self._update_ui_state(
+            icon=FluentIcon.INFO,
+            message=gt('已关闭自动检查版本'),
+            button_text=gt('已关闭'),
+            button_enabled=False,
         )
-
-        # 启动检查（如果需要且未在检查）
-        if need_check and not is_checking:
-            self.version_checker.start()
-            is_checking = True  # 标记为检查中
-
-        # 根据检查状态更新UI
-        if is_checking or need_check:
-            # 正在检查或刚启动检查，显示检查中状态
-            self._update_ui_state(
-                icon=FluentIcon.INFO,
-                message=gt('正在检查版本...'),
-                button_text=gt('检查中...'),
-                button_enabled=False
-            )
-        else:
-            # 所有信息已获取，更新UI
-            self._update_ui_by_version()
 
     def _update_ui_state(
         self,

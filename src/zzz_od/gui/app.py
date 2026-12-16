@@ -264,7 +264,7 @@ try:
 
         def _after_app_launch(self):
             """异步处理应用启动后需要处理的事情"""
-            self._check_version_runner.start()
+            # 已关闭启动时自动检查启动器/代码版本
             self._check_first_run()
             self.check_resource_updates(force=True)
             self.on_welcome_dialog_closed()
