@@ -31,6 +31,7 @@ from zzz_od.application.hollow_zero.lost_void.crush_sweep import (
     is_crush_agent_select_screen,
     is_crush_detail_screen,
     is_crush_list_screen,
+    is_crush_no_agent_modal,
     parse_crush_detail,
     parse_crush_tabs,
     scan_crush_cards,
@@ -316,8 +317,10 @@ class LostVoidApp(ZApplication):
 
     def _check_initial_screen_for_crush(self) -> OperationRoundResult:
         """祸首歼灭战扫荡模式下的初始画面识别，支持从任意中间界面接续运行。"""
-        if is_crush_agent_select_screen(self.ctx, self.last_screenshot):
-            log.info('祸首歼灭战扫荡: 识别到代理人选择页，直接选人并出战')
+        if is_crush_agent_select_screen(self.ctx, self.last_screenshot) or is_crush_no_agent_modal(
+            self.ctx, self.last_screenshot
+        ):
+            log.info('祸首歼灭战扫荡: 识别到代理人选择页或未选人提示弹窗，直接接续选人出战')
             return self.round_success('祸首歼灭战-出战')
 
         if is_crush_detail_screen(self.ctx, self.last_screenshot):
