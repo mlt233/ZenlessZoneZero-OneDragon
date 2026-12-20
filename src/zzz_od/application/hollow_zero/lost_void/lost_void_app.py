@@ -17,6 +17,23 @@ from one_dragon.utils import cv2_utils, log_utils, str_utils
 from one_dragon.utils.i18_utils import gt
 from one_dragon.utils.log_utils import log
 from zzz_od.application.hollow_zero.lost_void import lost_void_const
+from zzz_od.application.hollow_zero.lost_void.crush_sweep import (
+    CRUSH_DIFFICULTIES,
+    CRUSH_MAX_ATTEMPTS,
+    CRUSH_TABS,
+    POS_ENTRY_CRUSH_FALLBACK,
+    POS_LIST_RIGHT_ARROW,
+    POS_LIST_TAB_FALLBACK,
+    POS_TOP_LEFT_BACK,
+    CrushBattle,
+    find_crush_entry_click_pos,
+    is_crush_agent_preview_screen,
+    is_crush_detail_screen,
+    is_crush_list_screen,
+    parse_crush_detail,
+    parse_crush_tabs,
+    scan_crush_cards,
+)
 from zzz_od.application.hollow_zero.lost_void.lost_void_challenge_config import (
     LostVoidRegionType,
 )
@@ -65,6 +82,8 @@ class LostVoidApp(ZApplication):
     STATUS_AGAIN_MATRIX: ClassVar[str] = '继续挑战-矩阵行动'
     STATUS_PURGE_HOSTING_DONE: ClassVar[str] = '战线肃清托管全部完成'
     STATUS_PURGE_RECHECK: ClassVar[str] = '需重查以太浓度'
+    STATUS_CRUSH_SWEEP: ClassVar[str] = '祸首歼灭战扫荡'
+    STATUS_CRUSH_SWEEP_DONE: ClassVar[str] = '祸首歼灭战扫荡全部完成'
     PURGE_HOSTING_MAX_ATTEMPTS: ClassVar[int] = 2
 
     def __init__(self, ctx: ZContext,
@@ -101,11 +120,28 @@ class LostVoidApp(ZApplication):
         self._purge_scan_no_change: int = 0
         self._purge_adjust_scrolls: int = 0
 
+        # 祸首歼灭战扫荡模式状态（战线巡查 + 特遣突袭 全部未通关低/高活性副本）
+        self._crush_tab_idx: int = 0
+        self._crush_current_tab: str = CRUSH_TABS[0]
+        self._crush_current_char: str | None = None
+        self._crush_current_diff: str | None = None
+        self._crush_completed_cards: set[tuple[str, str]] = set()
+        self._crush_cleared_stages: set[tuple[tuple[str, str], str]] = set()
+        self._crush_skipped_stages: set[tuple[tuple[str, str], str]] = set()
+        self._crush_attempt_counts: dict[tuple[tuple[str, str], str], int] = {}
+        self._crush_scroll_count: int = 0
+        self._crush_scroll_no_change: int = 0
+        self._crush_last_visible_names: tuple[str, ...] = ()
+        self._crush_switch_diff_retries: int = 0
+
         # debug
         self.lost_void_debug = lost_void_debug
 
+    def _is_crush_sweep_mode(self) -> bool:
+        return bool(self.config.crush_sweep_mode)
+
     def _is_purge_hosting_mode(self) -> bool:
-        return bool(self.config.purge_hosting_mode)
+        return bool(self.config.purge_hosting_mode) and not self._is_crush_sweep_mode()
 
     def _get_effective_mission_name(self) -> str:
         if self._is_purge_hosting_mode():
@@ -122,7 +158,7 @@ class LostVoidApp(ZApplication):
 
     @operation_node(name='初始化加载', is_start_node=True)
     def init_for_lost_void(self) -> OperationRoundResult:
-        # 重置本次托管运行状态
+        # 重置本次托管/扫荡运行状态
         self._purge_target_ether = None
         self._purge_attempt_counts.clear()
         self._purge_skipped_levels.clear()
@@ -132,8 +168,21 @@ class LostVoidApp(ZApplication):
         self._purge_scan_no_change = 0
         self._purge_adjust_scrolls = 0
 
-        # 非托管模式下检查分配给今天的任务是否完成
-        if not self._is_purge_hosting_mode() and self.run_record.is_finished_by_day:
+        self._crush_tab_idx = 0
+        self._crush_current_tab = CRUSH_TABS[0]
+        self._crush_current_char = None
+        self._crush_current_diff = None
+        self._crush_completed_cards.clear()
+        self._crush_cleared_stages.clear()
+        self._crush_skipped_stages.clear()
+        self._crush_attempt_counts.clear()
+        self._crush_scroll_count = 0
+        self._crush_scroll_no_change = 0
+        self._crush_last_visible_names = ()
+        self._crush_switch_diff_retries = 0
+
+        # 非托管/非扫荡模式下检查分配给今天的任务是否完成
+        if not self._is_purge_hosting_mode() and not self._is_crush_sweep_mode() and self.run_record.is_finished_by_day:
             return self.round_success(LostVoidApp.STATUS_ENOUGH_TIMES)
 
         try:
@@ -141,7 +190,12 @@ class LostVoidApp(ZApplication):
             self.ctx.lost_void.init_before_run()
         except Exception:
             return self.round_fail('初始化失败')
-        if self._is_purge_hosting_mode():
+        if self._is_crush_sweep_mode():
+            log.info(
+                '祸首歼灭战扫荡模式已开启，将依次扫荡 [%s] 中所有未通关副本（低/高活性）',
+                ' / '.join(CRUSH_TABS),
+            )
+        elif self._is_purge_hosting_mode():
             log.info(
                 '以太活性托管模式已开启，目标: [%s]，将依次通关 0-%d 未完成以太活性',
                 self._get_hosting_label(),
@@ -154,6 +208,9 @@ class LostVoidApp(ZApplication):
     def check_initial_screen(self) -> OperationRoundResult:
         if self.lost_void_debug:
             return self.round_success('迷失之地-大世界')
+
+        if self._is_crush_sweep_mode():
+            return self._check_initial_screen_for_crush()
 
         result = self.round_by_find_and_click_area(self.last_screenshot, '迷失之地-大世界', '按钮-挑战-确认')
         # 特殊兼容：在挑战区域开始，接力运行
@@ -256,6 +313,53 @@ class LostVoidApp(ZApplication):
 
         return self.round_success('未识别初始画面', wait=1)
 
+    def _check_initial_screen_for_crush(self) -> OperationRoundResult:
+        """祸首歼灭战扫荡模式下的初始画面识别，支持从任意中间界面接续运行。"""
+        if is_crush_agent_preview_screen(self.ctx, self.last_screenshot):
+            log.info('祸首歼灭战扫荡: 识别到代理人试用预览页，返回上一页')
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_wait('退出代理人试用预览页', wait=0.8)
+
+        if is_crush_detail_screen(self.ctx, self.last_screenshot):
+            log.info('祸首歼灭战扫荡: 识别到 [歼灭行动] 副本详情页，直接接续')
+            return self.round_success('祸首歼灭战-详情页')
+
+        if is_crush_list_screen(self.ctx, self.last_screenshot):
+            log.info('祸首歼灭战扫荡: 识别到 [祸首歼灭战] 角色列表页，直接开始扫描')
+            return self.round_success('祸首歼灭战-副本列表')
+
+        if self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战').is_success:
+            log.info('祸首歼灭战扫荡: 识别到 [通用-出战] 页面，直接出战')
+            return self.round_success('祸首歼灭战-出战')
+
+        if (
+            self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success
+            or self.round_by_find_area(self.last_screenshot, '迷失之地-挑战结果', '标题-挑战结果').is_success
+            or self.round_by_find_area(self.last_screenshot, '迷失之地-挑战结果', '按钮-完成').is_success
+            or self.round_by_find_area(self.last_screenshot, '战斗画面', '战斗结果-完成').is_success
+            or self.round_by_find_area(self.last_screenshot, '迷失之地-战斗失败', '按钮-撤退').is_success
+            or self.round_by_find_area(self.last_screenshot, '战斗画面', '战斗结果-撤退').is_success
+        ):
+            log.info('祸首歼灭战扫荡: 识别到局内战斗或结算画面，直接接续战斗流程')
+            return self.round_success('祸首歼灭战-战斗')
+
+        entry_screen = self.check_and_update_current_screen(
+            self.last_screenshot,
+            screen_name_list=['迷失之地-入口-常规', '迷失之地-入口-周期'],
+        )
+        if entry_screen is not None:
+            log.info('祸首歼灭战扫荡: 识别到入口画面 [%s]，准备进入祸首歼灭战', entry_screen)
+            return self.round_success('祸首歼灭战-入口')
+
+        screen_name, can_go = self.check_screen_with_can_go(self.last_screenshot, '迷失之地-入口-常规')
+        if can_go and screen_name not in ('大世界-普通', '大世界-勘域'):
+            return self.round_success('可前往副本画面')
+
+        if self.check_current_can_go('快捷手册-作战'):
+            return self.round_success('可前往快捷手册')
+
+        return self.round_success('未识别初始画面', wait=1)
+
     @node_from(from_name='识别初始画面', status='可前往快捷手册')
     @node_from(from_name='识别初始画面', status=Operation.STATUS_SCREEN_UNKNOWN)
     @node_from(from_name='识别初始画面', status='未识别初始画面')
@@ -307,6 +411,9 @@ class LostVoidApp(ZApplication):
 
         :return: 操作结果
         """
+        if self._is_crush_sweep_mode():
+            return self.round_success(LostVoidApp.STATUS_CRUSH_SWEEP)
+
         if self._is_purge_hosting_mode():
             return self.round_success(LostVoidApp.STATUS_AGAIN)
 
@@ -1324,10 +1431,298 @@ class LostVoidApp(ZApplication):
     @node_from(from_name='全部领取')
     @node_from(from_name='全部领取', success=False)
     @node_from(from_name='战线肃清-检查以太浓度进度', status=STATUS_PURGE_HOSTING_DONE)
+    @node_from(from_name='祸首歼灭战-扫描未通关副本', status=STATUS_CRUSH_SWEEP_DONE)
     @operation_node(name='完成后返回')
     def back_at_last(self) -> OperationRoundResult:
         op = BackToNormalWorld(self.ctx)
         return self.round_by_op_result(op.execute())
+
+    # ========== 祸首歼灭战扫荡模式节点（战线巡查 + 特遣突袭 全部未通关低/高活性） ==========
+
+    @node_from(from_name='识别初始画面', status='祸首歼灭战-入口')
+    @node_from(from_name='识别悬赏委托完成进度', status=STATUS_CRUSH_SWEEP)
+    @node_from(from_name='祸首歼灭战-战后返回', status='已返回入口')
+    @operation_node(name='祸首歼灭战-进入模式', node_max_retry_times=20)
+    def crush_enter_mode(self) -> OperationRoundResult:
+        if is_crush_list_screen(self.ctx, self.last_screenshot):
+            return self.round_success('已进入列表')
+        if is_crush_detail_screen(self.ctx, self.last_screenshot):
+            return self.round_success('已在详情页')
+
+        entry_screen = self.check_and_update_current_screen(
+            self.last_screenshot,
+            screen_name_list=['迷失之地-入口-常规', '迷失之地-入口-周期'],
+        )
+        if entry_screen == '迷失之地-入口-周期':
+            r = self.round_by_find_and_click_area(
+                self.last_screenshot, '迷失之地-入口-周期', '按钮-常规', success_wait=1.0
+            )
+            if r.is_success:
+                return self.round_wait('切换至常规入口', wait=1.0)
+            return self.round_retry('尝试切换至常规入口', wait=0.8)
+
+        pos = find_crush_entry_click_pos(self.ctx, self.last_screenshot)
+        if pos is not None:
+            self.ctx.controller.click(pos)
+            return self.round_wait('点击进入祸首歼灭战', wait=1.5)
+
+        if entry_screen == '迷失之地-入口-常规':
+            self.ctx.controller.click(POS_ENTRY_CRUSH_FALLBACK)
+            return self.round_wait('点击祸首歼灭战(兜底坐标)', wait=1.5)
+
+        return self.round_retry('等待迷失之地常规入口画面', wait=1.0)
+
+    @node_from(from_name='祸首歼灭战-进入模式', status='已进入列表')
+    @node_from(from_name='识别初始画面', status='祸首歼灭战-副本列表')
+    @node_from(from_name='祸首歼灭战-选择活性并进入', status='返回列表')
+    @node_from(from_name='祸首歼灭战-战后返回', status='已返回列表')
+    @operation_node(name='祸首歼灭战-扫描未通关副本', node_max_retry_times=30)
+    def crush_scan_cards(self) -> OperationRoundResult:
+        if is_crush_detail_screen(self.ctx, self.last_screenshot):
+            return self.round_success('进入副本详情')
+        if is_crush_agent_preview_screen(self.ctx, self.last_screenshot):
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_wait('退出代理人试用预览页', wait=0.8)
+
+        if self._crush_tab_idx >= len(CRUSH_TABS):
+            log.info('祸首歼灭战扫荡完成：全部页签已扫描完毕')
+            return self.round_success(LostVoidApp.STATUS_CRUSH_SWEEP_DONE)
+
+        target_tab = CRUSH_TABS[self._crush_tab_idx]
+        tab_info = parse_crush_tabs(self.ctx, self.last_screenshot)
+        if not tab_info.tab_centers:
+            return self.round_retry('未识别到祸首歼灭战列表页签', wait=1.0)
+
+        if tab_info.active_tab != target_tab:
+            tab_pos = tab_info.tab_centers.get(target_tab, POS_LIST_TAB_FALLBACK[target_tab])
+            log.info('祸首歼灭战扫荡: 切换页签 -> [%s]', target_tab)
+            self.ctx.controller.click(tab_pos)
+            self._crush_scroll_count = 0
+            self._crush_scroll_no_change = 0
+            self._crush_last_visible_names = ()
+            return self.round_wait(f'切换页签-{target_tab}', wait=1.0)
+
+        self._crush_current_tab = target_tab
+        cards = scan_crush_cards(self.ctx, self.last_screenshot)
+        visible_names = tuple(c.name for c in cards)
+        if visible_names and visible_names != self._crush_last_visible_names:
+            summary = ', '.join(
+                f'{c.name}({c.progress_done}/{c.progress_total} {c.difficulty_text} {c.status_text})'
+                for c in cards
+            )
+            log.info('祸首歼灭战 [%s] 当前可见卡片: %s', target_tab, summary)
+
+        for card in cards:
+            card_key = (target_tab, card.name)
+            if card_key in self._crush_completed_cards:
+                continue
+            if card.is_definitely_cleared:
+                self._crush_completed_cards.add(card_key)
+                continue
+
+            self._crush_current_char = card.name
+            self._crush_switch_diff_retries = 0
+            self._crush_scroll_no_change = 0
+            self._crush_last_visible_names = ()
+            log.info(
+                '祸首歼灭战 [%s] 选定待通关角色: [%s] (进度=%s/%s, %s %s)',
+                target_tab,
+                card.name,
+                card.progress_done,
+                card.progress_total,
+                card.difficulty_text,
+                card.status_text,
+            )
+            self.ctx.controller.click(card.click_pos)
+            return self.round_wait(f'进入副本-{card.name}', wait=1.2)
+
+        # 当前视口所有可见卡片均已通关或处理完毕，尝试向右滚动发现更多卡片
+        if visible_names == self._crush_last_visible_names:
+            self._crush_scroll_no_change += 1
+        else:
+            self._crush_scroll_no_change = 0
+            self._crush_last_visible_names = visible_names
+
+        if (
+            self._crush_scroll_no_change >= 2
+            or self._crush_scroll_count >= 12
+            or len(visible_names) == 0
+        ):
+            log.info('祸首歼灭战 [%s] 全部卡片扫描完毕', target_tab)
+            self._crush_tab_idx += 1
+            self._crush_scroll_count = 0
+            self._crush_scroll_no_change = 0
+            self._crush_last_visible_names = ()
+            if self._crush_tab_idx >= len(CRUSH_TABS):
+                log.info(
+                    '祸首歼灭战扫荡全部完成：已扫荡 [%s] 共处理 %d 张角色卡片',
+                    ' / '.join(CRUSH_TABS),
+                    len(self._crush_completed_cards),
+                )
+                return self.round_success(LostVoidApp.STATUS_CRUSH_SWEEP_DONE)
+            return self.round_wait('切换至下一分类页签', wait=0.5)
+
+        if self._crush_scroll_no_change == 1:
+            self.ctx.controller.click(POS_LIST_RIGHT_ARROW)
+        else:
+            self.ctx.controller.drag_to(start=Point(1480, 540), end=Point(420, 540), duration=0.5)
+        self._crush_scroll_count += 1
+        return self.round_wait(f'向右滚动扫描-{target_tab} ({self._crush_scroll_count})', wait=0.8)
+
+    def _get_crush_card_key(self) -> tuple[str, str]:
+        tab = self._crush_current_tab or CRUSH_TABS[min(self._crush_tab_idx, len(CRUSH_TABS) - 1)]
+        char_name = self._crush_current_char or '_initial'
+        return tab, char_name
+
+    @node_from(from_name='祸首歼灭战-进入模式', status='已在详情页')
+    @node_from(from_name='识别初始画面', status='祸首歼灭战-详情页')
+    @node_from(from_name='祸首歼灭战-扫描未通关副本', status='进入副本详情')
+    @node_from(from_name='祸首歼灭战-战后返回', status='已返回详情页')
+    @operation_node(name='祸首歼灭战-选择活性并进入', node_max_retry_times=25)
+    def crush_select_difficulty_and_enter(self) -> OperationRoundResult:
+        if self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战').is_success:
+            return self.round_success('前往出战')
+        if is_crush_agent_preview_screen(self.ctx, self.last_screenshot):
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_wait('退出代理人试用预览页', wait=0.8)
+        if is_crush_list_screen(self.ctx, self.last_screenshot):
+            return self.round_success('返回列表')
+        if not is_crush_detail_screen(self.ctx, self.last_screenshot):
+            return self.round_retry('等待副本详情页加载', wait=1.0)
+
+        card_key = self._get_crush_card_key()
+        target_diff: str | None = None
+        for diff in CRUSH_DIFFICULTIES:
+            stage_key = (card_key, diff)
+            if stage_key not in self._crush_cleared_stages and stage_key not in self._crush_skipped_stages:
+                target_diff = diff
+                break
+
+        if target_diff is None:
+            self._crush_completed_cards.add(card_key)
+            log.info('祸首歼灭战 [%s/%s] 低/高活性均已处理完毕，返回列表', card_key[0], card_key[1])
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_wait('返回祸首歼灭战列表', wait=1.0)
+
+        detail = parse_crush_detail(self.ctx, self.last_screenshot)
+        if detail.active_diff != target_diff:
+            if self._crush_switch_diff_retries >= 3:
+                log.warning(
+                    '祸首歼灭战 [%s/%s] 连续无法切换至 [%s]（可能尚未解锁），跳过该活性',
+                    card_key[0],
+                    card_key[1],
+                    target_diff,
+                )
+                self._crush_skipped_stages.add((card_key, target_diff))
+                self._crush_switch_diff_retries = 0
+                return self.round_wait(f'跳过不可选活性-{target_diff}', wait=0.4)
+            self._crush_switch_diff_retries += 1
+            click_pos = detail.low_pos if target_diff == '低活性' else detail.high_pos
+            self.ctx.controller.click(click_pos)
+            return self.round_wait(f'切换至{target_diff}', wait=0.8)
+
+        self._crush_switch_diff_retries = 0
+        stage_key = (card_key, target_diff)
+
+        if detail.is_cleared is True:
+            log.info('祸首歼灭战 [%s/%s·%s] 已通关', card_key[0], card_key[1], target_diff)
+            self._crush_cleared_stages.add(stage_key)
+            return self.round_wait(f'{target_diff}已通关', wait=0.3)
+
+        if detail.is_cleared is None:
+            return self.round_retry(f'未识别到{target_diff}通关状态', wait=0.8)
+
+        attempts = self._crush_attempt_counts.get(stage_key, 0)
+        if attempts >= CRUSH_MAX_ATTEMPTS:
+            log.warning(
+                '祸首歼灭战 [%s/%s·%s] 已尝试 %d 次仍未通关，跳过',
+                card_key[0],
+                card_key[1],
+                target_diff,
+                attempts,
+            )
+            self._crush_skipped_stages.add(stage_key)
+            if target_diff == '低活性':
+                self._crush_skipped_stages.add((card_key, '高活性'))
+            return self.round_wait(f'跳过{target_diff}', wait=0.3)
+
+        self._crush_current_diff = target_diff
+        log.info(
+            '祸首歼灭战 [%s/%s·%s] 未通关，点击下一步准备出战 (当前第 %d 次尝试)',
+            card_key[0],
+            card_key[1],
+            target_diff,
+            attempts + 1,
+        )
+        self.ctx.controller.click(detail.next_pos)
+        return self.round_wait(f'点击下一步-{target_diff}', wait=1.2)
+
+    @node_from(from_name='识别初始画面', status='祸首歼灭战-出战')
+    @node_from(from_name='祸首歼灭战-选择活性并进入', status='前往出战')
+    @operation_node(name='祸首歼灭战-出战')
+    def crush_deploy(self) -> OperationRoundResult:
+        if self._crush_current_diff is not None:
+            stage_key = (self._get_crush_card_key(), self._crush_current_diff)
+            self._crush_attempt_counts[stage_key] = self._crush_attempt_counts.get(stage_key, 0) + 1
+            log.info(
+                '祸首歼灭战出战: [%s/%s·%s] 第 %d 次尝试',
+                stage_key[0][0],
+                stage_key[0][1],
+                stage_key[1],
+                self._crush_attempt_counts[stage_key],
+            )
+        op = Deploy(self.ctx)
+        return self.round_by_op_result(op.execute())
+
+    @node_from(from_name='识别初始画面', status='祸首歼灭战-战斗')
+    @node_from(from_name='祸首歼灭战-出战')
+    @operation_node(name='祸首歼灭战-战斗')
+    def crush_battle(self) -> OperationRoundResult:
+        self.ctx.auto_battle_context.init_auto_op(
+            sub_dir='auto_battle',
+            op_name=self.ctx.lost_void.get_auto_op_name(),
+        )
+        op = CrushBattle(self.ctx)
+        return self.round_by_op_result(op.execute())
+
+    @node_from(from_name='祸首歼灭战-战斗', success=True)
+    @node_from(from_name='祸首歼灭战-战斗', success=False)
+    @operation_node(name='祸首歼灭战-战后返回', node_max_retry_times=30)
+    def crush_after_battle(self) -> OperationRoundResult:
+        if is_crush_detail_screen(self.ctx, self.last_screenshot):
+            return self.round_success('已返回详情页')
+        if is_crush_list_screen(self.ctx, self.last_screenshot):
+            return self.round_success('已返回列表')
+
+        landed_entry = self.check_and_update_current_screen(
+            self.last_screenshot,
+            screen_name_list=['迷失之地-入口-常规', '迷失之地-入口-周期'],
+        )
+        if landed_entry is not None:
+            return self.round_success('已返回入口')
+
+        # 处理可能残余的结算/奖励/确认弹窗
+        for screen_name, area_name in (
+            ('迷失之地-挑战结果', '按钮-确定'),
+            ('迷失之地-挑战结果', '按钮-完成'),
+            ('战斗画面', '战斗结果-完成'),
+            ('战斗画面', '战斗结果-退出'),
+            ('迷失之地-战斗失败', '按钮-撤退'),
+            ('战斗画面', '战斗结果-撤退'),
+            ('大世界', '对话框确认'),
+        ):
+            r = self.round_by_find_and_click_area(
+                self.last_screenshot, screen_name, area_name, success_wait=1.0
+            )
+            if r.is_success:
+                return self.round_wait(r.status, wait=1.0)
+
+        if self.node_retry_times >= 6 and self.node_retry_times % 3 == 0:
+            # 兜底轻触底部空白处关闭「点击任意位置继续」奖励提示
+            self.ctx.controller.click(Point(960, 980))
+            return self.round_retry('尝试关闭战后奖励弹窗', wait=1.0)
+
+        return self.round_retry('等待返回祸首歼灭战界面', wait=1.0)
 
 
 def __debug():

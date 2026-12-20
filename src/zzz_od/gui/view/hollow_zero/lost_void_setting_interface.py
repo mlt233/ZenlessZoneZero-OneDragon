@@ -79,6 +79,14 @@ class LostVoidSettingInterface(VerticalScrollInterface, GroupIdMixin):
         self.purge_hosting_mode_opt.value_changed.connect(self._on_purge_hosting_mode_changed)
         left_layout.addWidget(self.purge_hosting_mode_opt)
 
+        self.crush_sweep_mode_opt = SwitchSettingCard(
+            icon=FluentIcon.PLAY,
+            title='祸首歼灭战扫荡模式',
+            content='自动依次通关战线巡查与特遣突袭中所有未通关副本（低/高活性）',
+        )
+        self.crush_sweep_mode_opt.value_changed.connect(self._on_crush_sweep_mode_changed)
+        left_layout.addWidget(self.crush_sweep_mode_opt)
+
         self.purge_hosting_difficulty_opt = ComboBoxSettingCard(
             icon=FluentIcon.SPEED_HIGH,
             title='战线肃清难度',
@@ -162,11 +170,13 @@ class LostVoidSettingInterface(VerticalScrollInterface, GroupIdMixin):
             app_id=lost_void_const.APP_ID,
         )
 
-        self._update_mission_options(hosting_only=self.config.purge_hosting_mode)
+        effective_purge_hosting = self.config.purge_hosting_mode and not self.config.crush_sweep_mode
+        self._update_mission_options(hosting_only=effective_purge_hosting)
         self._update_challenge_config_options()
         self.challenge_config_opt.init_with_adapter(get_prop_adapter(self.config, 'challenge_config'))
 
         self.purge_hosting_mode_opt.init_with_adapter(get_prop_adapter(self.config, 'purge_hosting_mode'))
+        self.crush_sweep_mode_opt.init_with_adapter(get_prop_adapter(self.config, 'crush_sweep_mode'))
         self.purge_hosting_difficulty_opt.init_with_adapter(get_prop_adapter(self.config, 'purge_hosting_difficulty'))
         self.mission_opt.init_with_adapter(get_prop_adapter(self.config, 'mission_name'))
         self._update_run_record_display()
@@ -174,25 +184,44 @@ class LostVoidSettingInterface(VerticalScrollInterface, GroupIdMixin):
         self.daily_plan_times_opt.init_with_adapter(get_prop_adapter(self.config, 'daily_plan_times'))
         self.task_type_opt.init_with_adapter(get_prop_adapter(self.config, 'extra_task'))
         self.weekly_plan_times_opt.init_with_adapter(get_prop_adapter(self.config, 'weekly_plan_times'))
-        self._update_purge_hosting_state(self.config.purge_hosting_mode)
+        self._update_mode_states()
 
     def _on_purge_hosting_mode_changed(self, enabled: bool) -> None:
+        if enabled and self.config.crush_sweep_mode:
+            self.config.crush_sweep_mode = False
+            self.crush_sweep_mode_opt.setValue(False, emit_signal=False)
         self._update_mission_options(hosting_only=enabled)
         if enabled and self.config.mission_name not in ETHER_HOSTING_MISSIONS:
             self.config.mission_name = ETHER_HOSTING_MISSIONS[0]
         self.mission_opt.setValue(self.config.mission_name, emit_signal=False)
-        self._update_purge_hosting_state(enabled)
+        self._update_mode_states()
+
+    def _on_crush_sweep_mode_changed(self, enabled: bool) -> None:
+        if enabled and self.config.purge_hosting_mode:
+            self.config.purge_hosting_mode = False
+            self.purge_hosting_mode_opt.setValue(False, emit_signal=False)
+            self._update_mission_options(hosting_only=False)
+            self.mission_opt.setValue(self.config.mission_name, emit_signal=False)
+        self._update_mode_states()
 
     def _on_mission_changed(self, _idx: int, _val) -> None:
         if hasattr(self, 'config') and self.config is not None:
-            self._update_purge_hosting_state(self.config.purge_hosting_mode)
+            self._update_mode_states()
 
-    def _update_purge_hosting_state(self, hosting_enabled: bool) -> None:
-        """托管开启时禁用常规目标/次数设置；只要挑战副本为战线肃清，常规与托管均允许选择难度。"""
-        normal_enabled = not hosting_enabled
+    def _update_mode_states(self) -> None:
+        """
+        联动控件可用状态：
+        - 祸首歼灭战扫荡模式开启时，禁用副本/难度/刷取目标/次数等无关配置（保留挑战配置以指定战斗脚本）；
+        - 以太活性托管开启时，禁用刷取目标与次数配置，保留副本（战线肃清/特遣调查）与战线肃清难度；
+        - 常规模式下按所选副本启用对应配置。
+        """
+        crush_enabled = bool(self.config.crush_sweep_mode)
+        purge_enabled = bool(self.config.purge_hosting_mode) and not crush_enabled
+        normal_enabled = (not crush_enabled) and (not purge_enabled)
         is_purge = self.config.mission_name == '战线肃清'
-        self.purge_hosting_difficulty_opt.setEnabled(is_purge)
-        self.mission_opt.setEnabled(True)
+
+        self.mission_opt.setEnabled(not crush_enabled)
+        self.purge_hosting_difficulty_opt.setEnabled((not crush_enabled) and is_purge)
         self.task_type_opt.setEnabled(normal_enabled)
         self.daily_plan_times_opt.setEnabled(normal_enabled)
         self.weekly_plan_times_opt.setEnabled(normal_enabled)

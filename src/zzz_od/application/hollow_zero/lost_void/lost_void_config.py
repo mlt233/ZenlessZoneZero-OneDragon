@@ -83,3 +83,12 @@ class LostVoidConfig(ApplicationConfig):
     @purge_hosting_difficulty.setter
     def purge_hosting_difficulty(self, new_value: str):
         self.update('purge_hosting_difficulty', new_value)
+
+    @property
+    def crush_sweep_mode(self) -> bool:
+        """祸首歼灭战扫荡模式：自动依次通关战线巡查与特遣突袭中所有未通关副本（低/高活性）。"""
+        return self.get('crush_sweep_mode', False)
+
+    @crush_sweep_mode.setter
+    def crush_sweep_mode(self, new_value: bool):
+        self.update('crush_sweep_mode', new_value)
