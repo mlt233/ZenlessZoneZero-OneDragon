@@ -63,17 +63,21 @@ POS_DETAIL_LOW_FALLBACK = Point(1562, 48)
 POS_DETAIL_HIGH_FALLBACK = Point(1742, 48)
 
 RECT_DETAIL_TITLE = Rect(1100, 160, 1620, 240)
-RECT_DETAIL_STATUS = Rect(1120, 220, 1380, 275)
+RECT_DETAIL_STATUS = Rect(1120, 220, 1650, 275)
 RECT_DETAIL_OBJECTIVES = Rect(270, 690, 1050, 910)
 RECT_DETAIL_NEXT_BTN = Rect(1550, 980, 1880, 1070)
 POS_DETAIL_NEXT_FALLBACK = Point(1720, 1028)
 
 RECT_AGENT_SELECT_TOP_LEFT = Rect(200, 15, 450, 85)
 RECT_AGENT_SELECT_CARD1 = Rect(1010, 0, 1280, 275)
+RECT_SELECT_EDGE = Rect(1790, 400, 1915, 680)  # 选人 / 选邦布页右侧竖排银白「SELECT」栏
 POS_AGENT_SELECT_CARD1 = Point(1145, 135)
-POS_AGENT_SELECT_CONFIRM = Point(1855, 540)  # 右侧竖排「SELECT」确认选人按钮
+POS_AGENT_SELECT_CONFIRM = Point(1855, 540)  # 右侧竖排「SELECT」确认按钮（代理人与邦布共用）
 RECT_NO_AGENT_MODAL = Rect(740, 480, 1180, 565)
 POS_NO_AGENT_MODAL_CONFIRM = Point(960, 626)
+RECT_DEPLOY_1P_SLOT = Rect(300, 150, 700, 750)
+RECT_DEPLOY_BANGBOO_SLOT = Rect(1580, 665, 1800, 885)
+POS_DEPLOY_BANGBOO_SLOT = Point(1690, 775)
 POS_DEPLOY_AGENT_SLOTS: tuple[Point, ...] = (
     Point(540, 380),   # 1P 左侧主槽位（实测编队卡片中心）
     Point(1000, 380),  # 2P 中间槽位
@@ -90,6 +94,8 @@ _CARD_X_MAX_VALID = 1780
 _CARD_CLUSTER_DX = 185
 
 _PROGRESS_RE = re.compile(r'(\d+)\s*/\s*(\d+)')
+_TIME_RECORD_RE = re.compile(r'\d+\s*[分:]\s*\d+')
+_CLEARED_KEYWORDS: tuple[str, ...] = ('最佳时间', '已通关', '已完成', '已达成')
 _NON_NAME_TOKENS = (
     '目标进度',
     '低活性',
@@ -98,9 +104,17 @@ _NON_NAME_TOKENS = (
     '已通关',
     '已完成',
     '已达成',
+    '最佳时间',
     'NEW',
     'LOCK',
 )
+
+
+def _has_cleared_text(text: str) -> bool:
+    """判断状态文本是否体现已通关（如「最佳时间 02分36秒」「已通关」「已完成」等）。"""
+    if not text or '未通关' in text:
+        return False
+    return any(kw in text for kw in _CLEARED_KEYWORDS) or _TIME_RECORD_RE.search(text) is not None
 
 
 @dataclass
@@ -144,9 +158,8 @@ class CrushCardInfo:
             and self.progress_done >= self.progress_total
         ):
             return True
-        return '高活性' in self.difficulty_text and (
-            '已通关' in self.status_text or '已完成' in self.status_text
-        )
+        combined = f'{self.difficulty_text} {self.status_text}'
+        return '高活性' in combined and _has_cleared_text(combined)
 
     @property
     def needs_check(self) -> bool:
@@ -187,7 +200,7 @@ def _rect_yellow_ratio(screen_rgb: MatLike, rect: Rect) -> float:
 
 
 def _rect_colorful_ratio(screen_rgb: MatLike, rect: Rect) -> float:
-    """计算指定区域内有色高亮像素占比（用于区分激活态的蓝/红/黄胶囊与暗灰胶囊）。"""
+    """计算指定区域内有色高亮像素占比（用于区分激活态胶囊、已装代理人/邦布立绘与暗灰空槽）。"""
     h, w = screen_rgb.shape[:2]
     x1 = max(0, min(w - 1, rect.x1))
     y1 = max(0, min(h - 1, rect.y1))
@@ -197,8 +210,22 @@ def _rect_colorful_ratio(screen_rgb: MatLike, rect: Rect) -> float:
     if patch.size == 0:
         return 0.0
     hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
-    mask = (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 100)
+    mask = (hsv[:, :, 1] >= 60) & (hsv[:, :, 2] >= 70)
     return float(mask.mean())
+
+
+def _rect_bright_ratio(screen_rgb: MatLike, rect: Rect) -> float:
+    """计算指定区域内高亮像素（V>=160）占比（用于识别右侧银白 SELECT 栏及已装槽位）。"""
+    h, w = screen_rgb.shape[:2]
+    x1 = max(0, min(w - 1, rect.x1))
+    y1 = max(0, min(h - 1, rect.y1))
+    x2 = max(x1 + 1, min(w, rect.x2))
+    y2 = max(y1 + 1, min(h, rect.y2))
+    patch = screen_rgb[y1:y2, x1:x2]
+    if patch.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
+    return float((hsv[:, :, 2] >= 160).mean())
 
 
 def find_crush_entry_click_pos(ctx: ZContext, screen: MatLike) -> Point | None:
@@ -226,8 +253,32 @@ def is_crush_agent_select_screen(ctx: ZContext, screen: MatLike) -> bool:
 
 
 def is_crush_agent_card1_highlighted(screen: MatLike) -> bool:
-    """判断代理人选择页第 1 张卡片（默认唯一可选试用代理人）是否已处于黄色高亮选中态。"""
+    """判断代理人 / 邦布选择页第 1 张卡片（默认唯一可选试用角色/邦布）是否已处于黄色高亮选中态。"""
     return _rect_yellow_ratio(screen, RECT_AGENT_SELECT_CARD1) >= 0.06
+
+
+def has_crush_select_edge_bar(screen: MatLike) -> bool:
+    """判断右侧边缘是否存在银白色竖排「SELECT」确认栏（代理人与邦布选择页共用特征）。"""
+    return (
+        _rect_bright_ratio(screen, RECT_SELECT_EDGE) >= 0.40
+        and _rect_colorful_ratio(screen, RECT_SELECT_EDGE) <= 0.08
+    )
+
+
+def is_crush_1p_equipped(screen: MatLike) -> bool:
+    """在「通用-出战」编队画面判断 1P 主槽位是否已编入代理人（空槽 colorful=0/bright=0，已装 >=0.25）。"""
+    return (
+        _rect_colorful_ratio(screen, RECT_DEPLOY_1P_SLOT) >= 0.05
+        or _rect_bright_ratio(screen, RECT_DEPLOY_1P_SLOT) >= 0.08
+    )
+
+
+def is_crush_bangboo_equipped(screen: MatLike) -> bool:
+    """在「通用-出战」编队画面判断右下角圆形邦布槽位是否已装备邦布（空槽约 0，已装 >=0.22）。"""
+    return (
+        _rect_colorful_ratio(screen, RECT_DEPLOY_BANGBOO_SLOT) >= 0.06
+        or _rect_bright_ratio(screen, RECT_DEPLOY_BANGBOO_SLOT) >= 0.08
+    )
 
 
 def is_crush_no_agent_modal(ctx: ZContext, screen: MatLike) -> bool:
@@ -444,7 +495,7 @@ def parse_crush_detail(ctx: ZContext, screen: MatLike) -> CrushDetailInfo:
         elif high_color > low_color and high_color >= 0.15:
             active_diff = '高活性'
 
-    # 3. 识别右侧状态副标题（未通关 / 已通关）
+    # 3. 识别右侧状态副标题（未通关 / 最佳时间 XX分XX秒 / 已通关）
     status_ocr = ctx.ocr_service.get_ocr_result_list(
         image=screen,
         rect=RECT_DETAIL_STATUS,
@@ -454,7 +505,7 @@ def parse_crush_detail(ctx: ZContext, screen: MatLike) -> CrushDetailInfo:
     is_cleared: bool | None = None
     if '未通关' in status_text:
         is_cleared = False
-    elif '已通关' in status_text or '已完成' in status_text or '已达成' in status_text:
+    elif _has_cleared_text(status_text):
         is_cleared = True
 
     # 4. 交叉验证左侧「通关「歼灭行动·...」 X/1」目标进度
@@ -506,37 +557,57 @@ def parse_crush_detail(ctx: ZContext, screen: MatLike) -> CrushDetailInfo:
 class CrushDeploy(ZOperation):
     """
     祸首歼灭战专用出战操作：
-    该模式默认仅有一位可选（试用）代理人，且首次进入编队页时可能尚未选中代理人。
-    支持：
-    1. 点击「下一步」后直接进入代理人选择页（选定首位试用代理人 -> 点击右侧 SELECT -> 回到出战页点出战）；
-    2. 进入「通用-出战」页但未编入代理人（点出战未跳转 -> 点中央 1P 槽位打开选人页 -> 点 SELECT -> 返回点出战）；
-    3. 代理人已在编队中（直接点出战并处理人数少/等级低确认弹窗）。
+    自动确保 1P 试用代理人与邦布均已编入后再点击「出战」。
+    1. 代理人选择页（左上角「代理人攻略」+ 右侧 SELECT）或邦布选择页（右侧 SELECT 栏）：
+       确认首位卡片高亮（未高亮先点首位卡片）-> 点击右侧 SELECT 确认加入编队；
+    2. 「通用-出战」编队页：
+       - 若 1P 槽位为空（或触发「至少选择1位代理人出战」弹窗）-> 点击 1P 槽位 (540, 380) 选入代理人；
+       - 若邦布槽位为空 -> 点击右下角圆形邦布槽位 (1690, 775) 选入邦布（若点 2 次未跳转则视为无可用/锁定邦布，直接跳过）；
+       - 代理人与邦布均就绪后点击「出战」，并自动处理「队员数量少 / 等级低」确认弹窗。
     """
 
     def __init__(self, ctx: ZContext):
         ZOperation.__init__(self, ctx, op_name=gt('祸首歼灭战-选人出战'))
         self._agent_selected: bool = False
         self._need_select_agent: bool = False
+        self._bangboo_done: bool = False
+        self._selecting_bangboo: bool = False
+        self._bangboo_open_attempts: int = 0
         self._deploy_click_streak: int = 0
         self._slot_click_idx: int = 0
         self._no_deploy_btn_streak: int = 0
 
-    @operation_node(name='选人并出战', is_start_node=True, node_max_retry_times=30, timeout_seconds=90)
+    @operation_node(name='选人并出战', is_start_node=True, node_max_retry_times=35, timeout_seconds=120)
     def select_and_deploy(self) -> OperationRoundResult:
-        # 1. 已经在代理人选择页（左上角「代理人攻略」，右侧竖排「SELECT」）
-        if is_crush_agent_select_screen(self.ctx, self.last_screenshot):
-            self._no_deploy_btn_streak = 0
-            if not is_crush_agent_card1_highlighted(self.last_screenshot):
-                log.info('祸首歼灭战选人: 点击首位可选代理人卡片')
-                self.ctx.controller.click(POS_AGENT_SELECT_CARD1)
-                return self.round_wait('选中首位代理人', wait=0.6)
+        deploy_btn = self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战')
 
-            log.info('祸首歼灭战选人: 首位代理人已高亮，点击右侧 SELECT 加入出战编队')
+        # 1. 已经在代理人选择页或邦布选择页（右侧竖排银白「SELECT」确认栏）
+        on_agent_select = is_crush_agent_select_screen(self.ctx, self.last_screenshot)
+        on_bangboo_select = (
+            not on_agent_select
+            and not deploy_btn.is_success
+            and has_crush_select_edge_bar(self.last_screenshot)
+            and not is_crush_list_screen(self.ctx, self.last_screenshot)
+            and not is_crush_detail_screen(self.ctx, self.last_screenshot)
+        )
+        if on_agent_select or on_bangboo_select:
+            self._no_deploy_btn_streak = 0
+            target_label = '邦布' if (on_bangboo_select or self._selecting_bangboo) else '代理人'
+            if not is_crush_agent_card1_highlighted(self.last_screenshot):
+                log.info('祸首歼灭战选%s: 点击首位可选卡片', target_label)
+                self.ctx.controller.click(POS_AGENT_SELECT_CARD1)
+                return self.round_wait(f'选中首位{target_label}', wait=0.6)
+
+            log.info('祸首歼灭战选%s: 首位卡片已高亮，点击右侧 SELECT 加入出战编队', target_label)
             self.ctx.controller.click(POS_AGENT_SELECT_CONFIRM)
-            self._agent_selected = True
-            self._need_select_agent = False
+            if target_label == '邦布':
+                self._bangboo_done = True
+                self._selecting_bangboo = False
+            else:
+                self._agent_selected = True
+                self._need_select_agent = False
             self._deploy_click_streak = 0
-            return self.round_wait('点击SELECT确认选人', wait=1.0)
+            return self.round_wait(f'点击SELECT确认选{target_label}', wait=1.0)
 
         # 2. 检测「至少选择1位代理人出战」弹窗：先点确认关闭，再标记需要进入选人页
         if is_crush_no_agent_modal(self.ctx, self.last_screenshot):
@@ -571,20 +642,42 @@ class CrushDeploy(ZOperation):
             return self.round_success('已进入战斗')
 
         # 5. 位于「通用-出战」编队画面
-        deploy_btn = self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战')
         if deploy_btn.is_success:
             self._no_deploy_btn_streak = 0
-            # 若已确认当前未选代理人（触发过弹窗或点出战未跳转），点击 1P 槽位打开选人页
-            if self._need_select_agent or (not self._agent_selected and self._deploy_click_streak >= 1):
+            self._selecting_bangboo = False
+
+            # 5a. 优先检查 1P 代理人是否已编入
+            agent_ready = self._agent_selected or is_crush_1p_equipped(self.last_screenshot)
+            if self._need_select_agent or not agent_ready:
                 slot_pos = POS_DEPLOY_AGENT_SLOTS[self._slot_click_idx % len(POS_DEPLOY_AGENT_SLOTS)]
                 self._slot_click_idx += 1
                 log.info(
-                    '祸首歼灭战出战: 当前未编入代理人，点击编队槽位 %s 打开选人页',
+                    '祸首歼灭战出战: 1P 槽位未编入代理人，点击编队槽位 %s 打开选人页',
                     slot_pos,
                 )
                 self.ctx.controller.click(slot_pos)
                 return self.round_wait('打开代理人选择页', wait=1.0)
 
+            # 5b. 代理人就绪后，检查右下角邦布槽位是否已装备邦布
+            if not self._bangboo_done:
+                if is_crush_bangboo_equipped(self.last_screenshot):
+                    log.info('祸首歼灭战出战: 已检测到邦布就绪')
+                    self._bangboo_done = True
+                elif self._bangboo_open_attempts >= 2:
+                    log.info('祸首歼灭战出战: 邦布槽位未打开选择页（可能不可选/未解锁），跳过邦布直接出战')
+                    self._bangboo_done = True
+                else:
+                    self._bangboo_open_attempts += 1
+                    self._selecting_bangboo = True
+                    log.info(
+                        '祸首歼灭战出战: 邦布槽位为空，点击邦布槽位 %s 选择邦布 (第 %d 次)',
+                        POS_DEPLOY_BANGBOO_SLOT,
+                        self._bangboo_open_attempts,
+                    )
+                    self.ctx.controller.click(POS_DEPLOY_BANGBOO_SLOT)
+                    return self.round_wait('打开邦布选择页', wait=1.0)
+
+            # 5c. 代理人与邦布均已处理完毕，点击出战
             clicked = self.round_by_find_and_click_area(
                 self.last_screenshot, '通用-出战', '按钮-出战', success_wait=0.8
             )
@@ -600,7 +693,22 @@ class CrushDeploy(ZOperation):
                 return self.round_success('出战成功')
             return self.round_wait('等待出战确认', wait=0.8)
 
-        # 7. 兜底：若灰态「出战」按钮导致 OCR 暂未命中，尝试点击 1P 槽位打开选人页
+        # 7. 若处于邦布选择页但未命中右侧 SELECT 栏，兜底检查右下角「选择 / 确认 / 装备」按钮
+        if self._selecting_bangboo:
+            btn_ocr = self.ctx.ocr_service.get_ocr_result_list(
+                image=self.last_screenshot,
+                rect=Rect(1480, 950, 1890, 1070),
+                crop_first=True,
+            )
+            for kw in ('选择', '装备', '确认', '确定'):
+                for mr in btn_ocr:
+                    if kw in (mr.data or '').replace(' ', ''):
+                        self.ctx.controller.click(mr.center)
+                        self._bangboo_done = True
+                        self._selecting_bangboo = False
+                        return self.round_wait(f'点击邦布确认-{kw}', wait=1.0)
+
+        # 8. 兜底：若灰态「出战」按钮导致 OCR 暂未命中，尝试点击 1P 槽位打开选人页
         if not self._agent_selected and self.node_retry_times >= 2:
             slot_pos = POS_DEPLOY_AGENT_SLOTS[self._slot_click_idx % len(POS_DEPLOY_AGENT_SLOTS)]
             self._slot_click_idx += 1
@@ -702,7 +810,7 @@ class CrushBattle(ZOperation):
         return self.round_success()
 
     @node_from(from_name='启动自动战斗')
-    @operation_node(name='自动战斗中', mute=True, timeout_seconds=480)
+    @operation_node(name='自动战斗中', mute=True, timeout_seconds=600)
     def in_battle(self) -> OperationRoundResult:
         now = self.last_screenshot_time
 

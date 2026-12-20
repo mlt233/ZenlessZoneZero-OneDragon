@@ -28,6 +28,7 @@ from zzz_od.application.hollow_zero.lost_void.crush_sweep import (
     CrushBattle,
     CrushDeploy,
     find_crush_entry_click_pos,
+    has_crush_select_edge_bar,
     is_crush_agent_select_screen,
     is_crush_detail_screen,
     is_crush_list_screen,
@@ -331,8 +332,11 @@ class LostVoidApp(ZApplication):
             log.info('祸首歼灭战扫荡: 识别到 [祸首歼灭战] 角色列表页，直接开始扫描')
             return self.round_success('祸首歼灭战-副本列表')
 
-        if self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战').is_success:
-            log.info('祸首歼灭战扫荡: 识别到 [通用-出战] 页面，直接出战')
+        if (
+            self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战').is_success
+            or has_crush_select_edge_bar(self.last_screenshot)
+        ):
+            log.info('祸首歼灭战扫荡: 识别到 [通用-出战] 或选人/选邦布画面，直接出战')
             return self.round_success('祸首歼灭战-出战')
 
         if (
@@ -1633,6 +1637,13 @@ class LostVoidApp(ZApplication):
             return self.round_wait(f'{target_diff}已通关', wait=0.3)
 
         if detail.is_cleared is None:
+            log.warning(
+                '祸首歼灭战 [%s/%s·%s] 未识别到通关状态 (status_text=%r)',
+                card_key[0],
+                card_key[1],
+                target_diff,
+                detail.status_text,
+            )
             return self.round_retry(f'未识别到{target_diff}通关状态', wait=0.8)
 
         attempts = self._crush_attempt_counts.get(stage_key, 0)
