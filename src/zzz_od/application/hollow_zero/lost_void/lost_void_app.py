@@ -1697,7 +1697,22 @@ class LostVoidApp(ZApplication):
             op_name=self.ctx.lost_void.get_auto_op_name(),
         )
         op = CrushBattle(self.ctx)
-        return self.round_by_op_result(op.execute())
+        op_result = op.execute()
+        # 只要本场战斗胜利即视为该活性已通关（不要求拿满三星/120秒限时目标），避免未满星时反复重查卡住
+        if (
+            op_result.success
+            and op_result.status == CrushBattle.STATUS_VICTORY
+            and self._crush_current_diff is not None
+        ):
+            stage_key = (self._get_crush_card_key(), self._crush_current_diff)
+            self._crush_cleared_stages.add(stage_key)
+            log.info(
+                '祸首歼灭战 [%s/%s·%s] 战斗胜利，已标记为通关（无需三星满额）',
+                stage_key[0][0],
+                stage_key[0][1],
+                stage_key[1],
+            )
+        return self.round_by_op_result(op_result)
 
     @node_from(from_name='祸首歼灭战-战斗', success=True)
     @node_from(from_name='祸首歼灭战-战斗', success=False)

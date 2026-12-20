@@ -525,12 +525,17 @@ def parse_crush_detail(ctx: ZContext, screen: MatLike) -> CrushDetailInfo:
                     is_cleared = parsed[0] >= parsed[1] and parsed[1] > 0
                 break
         if is_cleared is None and clear_row_y is not None:
+            found_row_progress = False
             for mr in obj_ocr:
                 if abs(mr.center.y - clear_row_y) <= 32:
                     parsed = _extract_progress(mr.data or '')
                     if parsed is not None:
+                        found_row_progress = True
                         is_cleared = parsed[0] >= parsed[1] and parsed[1] > 0
                         break
+            # 若已看到「通关「歼灭行动·...」」一行且右侧不再显示 0/1（达标后变为对勾图标），且无「未通关」，视为已通关
+            if not found_row_progress and '未通关' not in status_text:
+                is_cleared = True
 
     # 5. 识别右下角「下一步」按钮
     next_pos = POS_DETAIL_NEXT_FALLBACK
