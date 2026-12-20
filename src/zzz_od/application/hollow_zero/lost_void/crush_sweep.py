@@ -68,7 +68,15 @@ RECT_DETAIL_OBJECTIVES = Rect(270, 690, 1050, 910)
 RECT_DETAIL_NEXT_BTN = Rect(1550, 980, 1880, 1070)
 POS_DETAIL_NEXT_FALLBACK = Point(1720, 1028)
 
-RECT_PREVIEW_TOP_LEFT = Rect(200, 15, 450, 85)
+RECT_AGENT_SELECT_TOP_LEFT = Rect(200, 15, 450, 85)
+RECT_AGENT_SELECT_CARD1 = Rect(1010, 0, 1280, 275)
+POS_AGENT_SELECT_CARD1 = Point(1145, 135)
+POS_AGENT_SELECT_CONFIRM = Point(1855, 540)  # 右侧竖排「SELECT」确认选人按钮
+POS_DEPLOY_AGENT_SLOTS: tuple[Point, ...] = (
+    Point(960, 520),   # 1P 中间槽位（单人/主位默认位置）
+    Point(560, 520),   # 左侧备用槽位
+    Point(1360, 520),  # 右侧备用槽位
+)
 
 # 卡片内文本分带 Y 坐标边界
 _CARD_PROGRESS_Y = (665, 722)
@@ -205,14 +213,19 @@ def find_crush_entry_click_pos(ctx: ZContext, screen: MatLike) -> Point | None:
     return None
 
 
-def is_crush_agent_preview_screen(ctx: ZContext, screen: MatLike) -> bool:
-    """判断是否误入了代理人试用详情页（左上角「代理人攻略」）。"""
+def is_crush_agent_select_screen(ctx: ZContext, screen: MatLike) -> bool:
+    """判断当前画面是否为出战代理人选择页（左上角「代理人攻略」，右侧有「SELECT」确认栏）。"""
     ocr_list = ctx.ocr_service.get_ocr_result_list(
         image=screen,
-        rect=RECT_PREVIEW_TOP_LEFT,
+        rect=RECT_AGENT_SELECT_TOP_LEFT,
         crop_first=True,
     )
     return any('代理人攻略' in (mr.data or '') for mr in ocr_list)
+
+
+def is_crush_agent_card1_highlighted(screen: MatLike) -> bool:
+    """判断代理人选择页第 1 张卡片（默认唯一可选试用代理人）是否已处于黄色高亮选中态。"""
+    return _rect_yellow_ratio(screen, RECT_AGENT_SELECT_CARD1) >= 0.06
 
 
 def parse_crush_tabs(ctx: ZContext, screen: MatLike) -> CrushTabInfo:
@@ -472,6 +485,101 @@ def parse_crush_detail(ctx: ZContext, screen: MatLike) -> CrushDetailInfo:
         high_pos=high_pos,
         next_pos=next_pos,
     )
+
+
+class CrushDeploy(ZOperation):
+    """
+    祸首歼灭战专用出战操作：
+    该模式默认仅有一位可选（试用）代理人，且首次进入编队页时可能尚未选中代理人。
+    支持：
+    1. 点击「下一步」后直接进入代理人选择页（选定首位试用代理人 -> 点击右侧 SELECT -> 回到出战页点出战）；
+    2. 进入「通用-出战」页但未编入代理人（点出战未跳转 -> 点中央 1P 槽位打开选人页 -> 点 SELECT -> 返回点出战）；
+    3. 代理人已在编队中（直接点出战并处理人数少/等级低确认弹窗）。
+    """
+
+    def __init__(self, ctx: ZContext):
+        ZOperation.__init__(self, ctx, op_name=gt('祸首歼灭战-选人出战'))
+        self._agent_selected: bool = False
+        self._deploy_click_streak: int = 0
+        self._slot_click_idx: int = 0
+        self._no_deploy_btn_streak: int = 0
+
+    @operation_node(name='选人并出战', is_start_node=True, node_max_retry_times=30, timeout_seconds=90)
+    def select_and_deploy(self) -> OperationRoundResult:
+        # 1. 已经在代理人选择页（左上角「代理人攻略」，右侧竖排「SELECT」）
+        if is_crush_agent_select_screen(self.ctx, self.last_screenshot):
+            if not is_crush_agent_card1_highlighted(self.last_screenshot):
+                log.info('祸首歼灭战选人: 点击首位可选代理人卡片')
+                self.ctx.controller.click(POS_AGENT_SELECT_CARD1)
+                return self.round_wait('选中首位代理人', wait=0.6)
+
+            log.info('祸首歼灭战选人: 首位代理人已高亮，点击右侧 SELECT 加入出战编队')
+            self.ctx.controller.click(POS_AGENT_SELECT_CONFIRM)
+            self._agent_selected = True
+            self._deploy_click_streak = 0
+            return self.round_wait('点击SELECT确认选人', wait=1.0)
+
+        # 2. 处理可能弹出的出战确认对话框
+        if self.round_by_find_area(
+            self.last_screenshot, '通用-出战', '标题-驱动盘数量已达到可拥有上限'
+        ).is_success:
+            return self.round_fail('驱动盘数量已达到可拥有上限')
+
+        confirm_less = self.round_by_find_and_click_area(
+            self.last_screenshot, '通用-出战', '按钮-队员数量少-确认', success_wait=1.0
+        )
+        if confirm_less.is_success:
+            return self.round_wait(confirm_less.status, wait=1.0)
+
+        confirm_low = self.round_by_find_and_click_area(
+            self.last_screenshot, '通用-出战', '按钮-等级低-确定并出战', success_wait=1.0
+        )
+        if confirm_low.is_success:
+            return self.round_wait(confirm_low.status, wait=1.0)
+
+        # 3. 已直接进入战斗画面
+        if self.round_by_find_area(self.last_screenshot, '战斗画面', '按键-普通攻击').is_success:
+            return self.round_success('已进入战斗')
+
+        # 4. 位于「通用-出战」编队画面
+        deploy_btn = self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战')
+        if deploy_btn.is_success:
+            self._no_deploy_btn_streak = 0
+            # 若此前已点过一次「出战」但仍停留在出战页且尚未选人，说明队伍为空，需点击 1P 槽位选择默认试用代理人
+            if not self._agent_selected and self._deploy_click_streak >= 1:
+                slot_pos = POS_DEPLOY_AGENT_SLOTS[self._slot_click_idx % len(POS_DEPLOY_AGENT_SLOTS)]
+                self._slot_click_idx += 1
+                log.info(
+                    '祸首歼灭战出战: 点击出战未跳转（当前未选代理人），点击编队槽位 %s 打开选人页',
+                    slot_pos,
+                )
+                self.ctx.controller.click(slot_pos)
+                return self.round_wait('打开代理人选择页', wait=1.0)
+
+            clicked = self.round_by_find_and_click_area(
+                self.last_screenshot, '通用-出战', '按钮-出战', success_wait=1.0
+            )
+            if clicked.is_success:
+                self._deploy_click_streak += 1
+                return self.round_wait('点击出战', wait=1.0)
+            return self.round_retry('点击出战失败', wait=0.8)
+
+        # 5. 出战按钮已消失：若刚刚点击过出战，等待 2 轮确认无弹窗后判定出战成功
+        if self._deploy_click_streak > 0:
+            self._no_deploy_btn_streak += 1
+            if self._no_deploy_btn_streak >= 2:
+                return self.round_success('出战成功')
+            return self.round_wait('等待出战确认', wait=0.8)
+
+        # 6. 兜底：若灰态「出战」按钮导致 OCR 暂未命中，尝试点击中间 1P 槽位打开选人页
+        if not self._agent_selected and self.node_retry_times >= 2:
+            slot_pos = POS_DEPLOY_AGENT_SLOTS[self._slot_click_idx % len(POS_DEPLOY_AGENT_SLOTS)]
+            self._slot_click_idx += 1
+            log.info('祸首歼灭战出战: 未识别到可点出战按钮，尝试点击编队槽位 %s 选择代理人', slot_pos)
+            self.ctx.controller.click(slot_pos)
+            return self.round_retry('尝试打开代理人选择页', wait=1.0)
+
+        return self.round_retry('等待出战或选人界面加载', wait=1.0)
 
 
 class CrushBattle(ZOperation):

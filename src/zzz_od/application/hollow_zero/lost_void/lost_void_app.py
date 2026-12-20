@@ -26,8 +26,9 @@ from zzz_od.application.hollow_zero.lost_void.crush_sweep import (
     POS_LIST_TAB_FALLBACK,
     POS_TOP_LEFT_BACK,
     CrushBattle,
+    CrushDeploy,
     find_crush_entry_click_pos,
-    is_crush_agent_preview_screen,
+    is_crush_agent_select_screen,
     is_crush_detail_screen,
     is_crush_list_screen,
     parse_crush_detail,
@@ -315,10 +316,9 @@ class LostVoidApp(ZApplication):
 
     def _check_initial_screen_for_crush(self) -> OperationRoundResult:
         """祸首歼灭战扫荡模式下的初始画面识别，支持从任意中间界面接续运行。"""
-        if is_crush_agent_preview_screen(self.ctx, self.last_screenshot):
-            log.info('祸首歼灭战扫荡: 识别到代理人试用预览页，返回上一页')
-            self.ctx.controller.click(POS_TOP_LEFT_BACK)
-            return self.round_wait('退出代理人试用预览页', wait=0.8)
+        if is_crush_agent_select_screen(self.ctx, self.last_screenshot):
+            log.info('祸首歼灭战扫荡: 识别到代理人选择页，直接选人并出战')
+            return self.round_success('祸首歼灭战-出战')
 
         if is_crush_detail_screen(self.ctx, self.last_screenshot):
             log.info('祸首歼灭战扫荡: 识别到 [歼灭行动] 副本详情页，直接接续')
@@ -1480,9 +1480,9 @@ class LostVoidApp(ZApplication):
     def crush_scan_cards(self) -> OperationRoundResult:
         if is_crush_detail_screen(self.ctx, self.last_screenshot):
             return self.round_success('进入副本详情')
-        if is_crush_agent_preview_screen(self.ctx, self.last_screenshot):
+        if is_crush_agent_select_screen(self.ctx, self.last_screenshot):
             self.ctx.controller.click(POS_TOP_LEFT_BACK)
-            return self.round_wait('退出代理人试用预览页', wait=0.8)
+            return self.round_wait('退出选人页返回列表', wait=0.8)
 
         if self._crush_tab_idx >= len(CRUSH_TABS):
             log.info('祸首歼灭战扫荡完成：全部页签已扫描完毕')
@@ -1580,11 +1580,11 @@ class LostVoidApp(ZApplication):
     @node_from(from_name='祸首歼灭战-战后返回', status='已返回详情页')
     @operation_node(name='祸首歼灭战-选择活性并进入', node_max_retry_times=25)
     def crush_select_difficulty_and_enter(self) -> OperationRoundResult:
-        if self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战').is_success:
+        if (
+            self.round_by_find_area(self.last_screenshot, '通用-出战', '按钮-出战').is_success
+            or is_crush_agent_select_screen(self.ctx, self.last_screenshot)
+        ):
             return self.round_success('前往出战')
-        if is_crush_agent_preview_screen(self.ctx, self.last_screenshot):
-            self.ctx.controller.click(POS_TOP_LEFT_BACK)
-            return self.round_wait('退出代理人试用预览页', wait=0.8)
         if is_crush_list_screen(self.ctx, self.last_screenshot):
             return self.round_success('返回列表')
         if not is_crush_detail_screen(self.ctx, self.last_screenshot):
@@ -1671,7 +1671,7 @@ class LostVoidApp(ZApplication):
                 stage_key[1],
                 self._crush_attempt_counts[stage_key],
             )
-        op = Deploy(self.ctx)
+        op = CrushDeploy(self.ctx)
         return self.round_by_op_result(op.execute())
 
     @node_from(from_name='识别初始画面', status='祸首歼灭战-战斗')
