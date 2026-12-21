@@ -129,6 +129,15 @@ class CommissionAssistantConfig(ApplicationConfig):
         self.update('hdd_hard_sweep_mode', new_value)
 
     @property
+    def agent_story_hosting_mode(self) -> bool:
+        """代理人秘闻托管模式：自动进入影像档案架按顺序开启并完成所有未完成的代理人秘闻。"""
+        return self.get('agent_story_hosting_mode', False)
+
+    @agent_story_hosting_mode.setter
+    def agent_story_hosting_mode(self, new_value: bool) -> None:
+        self.update('agent_story_hosting_mode', new_value)
+
+    @property
     def after_done(self) -> str:
         """委托助手/任务托管运行完成后的动作（无/关闭游戏/关机/休眠/睡眠）。"""
         return self.get('after_done', AfterDoneOpEnum.NONE.value.value)

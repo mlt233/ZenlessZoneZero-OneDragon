@@ -27,6 +27,24 @@ from zzz_od.application.commission_assistant.commission_assistant_config import 
     DialogOptionEnum,
     StoryMode,
 )
+from zzz_od.application.commission_assistant.task_hosting.agent_story_hosting import (
+    AGENT_STORY_MAX_START_ATTEMPTS,
+    POS_DETAIL_NEXT_FALLBACK,
+    POS_SHELF_AGENT_TAB,
+    POS_SHELF_CENTER_TAPE,
+    POS_SHELF_LEFT_ARROW,
+    POS_SHELF_RIGHT_ARROW,
+    find_focus_modal_confirm_pos,
+    find_next_playable_episode,
+    is_agent_story_detail_screen,
+    is_agent_story_focus_modal,
+    is_agent_story_shelf_screen,
+    is_agent_story_tab_active,
+    is_shelf_left_arrow_present,
+    is_shelf_right_arrow_present,
+    is_video_archive_world_prompt,
+    parse_shelf_current_title,
+)
 from zzz_od.application.commission_assistant.task_hosting.hdd_hard_sweep import (
     HDD_SWEEP_MAX_ATTEMPTS,
     POS_CHAPTER_BAR,
@@ -169,11 +187,36 @@ class CommissionAssistantApp(ZApplication):
         self._hdd_ever_entered_hdd: bool = False
         self._hdd_tp_done: bool = False
 
+        # 代理人秘闻托管模式状态
+        self._agent_story_ever_opened_archive: bool = False
+        self._agent_story_tp_done: bool = False
+        self._agent_story_rewound_to_first: bool = False
+        self._agent_story_rewind_clicks: int = 0
+        self._agent_story_rewind_seen: set[str] = set()
+        self._agent_story_current_title: str = ''
+        self._agent_story_completed_tapes: set[str] = set()
+        self._agent_story_sweep_visited: set[str] = set()
+        self._agent_story_last_title: str = ''
+        self._agent_story_same_title_streak: int = 0
+        self._agent_story_right_clicks: int = 0
+        self._agent_story_start_clicks: dict[tuple[str, str], int] = {}
+        self._agent_story_started_count: int = 0
+
+    def _is_agent_story_hosting_mode(self) -> bool:
+        return bool(self.config.agent_story_hosting_mode)
+
     def _is_hdd_hard_sweep_mode(self) -> bool:
-        return bool(self.config.hdd_hard_sweep_mode)
+        return bool(self.config.hdd_hard_sweep_mode) and not self._is_agent_story_hosting_mode()
 
     def _is_task_hosting_mode(self) -> bool:
-        return bool(self.config.task_hosting_mode) and not self._is_hdd_hard_sweep_mode()
+        return (
+            bool(self.config.task_hosting_mode)
+            and not self._is_hdd_hard_sweep_mode()
+            and not self._is_agent_story_hosting_mode()
+        )
+
+    def _uses_task_hosting_engine(self) -> bool:
+        return self._is_task_hosting_mode() or self._is_agent_story_hosting_mode()
 
     def handle_init(self):
         self._listen_btn()
@@ -227,6 +270,20 @@ class CommissionAssistantApp(ZApplication):
         self._hdd_ever_entered_hdd = False
         self._hdd_tp_done = False
 
+        self._agent_story_ever_opened_archive = False
+        self._agent_story_tp_done = False
+        self._agent_story_rewound_to_first = False
+        self._agent_story_rewind_clicks = 0
+        self._agent_story_rewind_seen.clear()
+        self._agent_story_current_title = ''
+        self._agent_story_completed_tapes.clear()
+        self._agent_story_sweep_visited.clear()
+        self._agent_story_last_title = ''
+        self._agent_story_same_title_streak = 0
+        self._agent_story_right_clicks = 0
+        self._agent_story_start_clicks.clear()
+        self._agent_story_started_count = 0
+
     def _unlisten_btn(self) -> None:
         self.ctx.unlisten_event(ContextKeyboardEventEnum.PRESS.value, self._on_key_press)
 
@@ -269,7 +326,7 @@ class CommissionAssistantApp(ZApplication):
         if self._is_hdd_hard_sweep_mode():
             return self.round_success('HDD困难扫荡分派', wait=0.0)
 
-        if self._is_task_hosting_mode():
+        if self._uses_task_hosting_engine():
             return self.round_success('任务托管分派', wait=0.0)
 
         result = self.round_by_find_and_click_area(self.screenshot(), '委托助手', '对话框确认', pre_delay=0)
@@ -658,8 +715,14 @@ class CommissionAssistantApp(ZApplication):
             ):
                 return self.round_success('返回HDD扫荡', wait=0.1)
 
-        # 任务托管模式下，若剧情已结束并回到大世界/交互/战斗画面，立即退出剧情模式回托管调度
-        if self._is_task_hosting_mode():
+        # 任务托管 / 代理人秘闻托管模式下，若剧情已结束并回到大世界/交互/战斗/档案架画面，立即退出剧情模式回托管调度
+        if self._uses_task_hosting_engine():
+            if self._is_agent_story_hosting_mode() and (
+                is_agent_story_focus_modal(self.ctx, self.last_screenshot)
+                or is_agent_story_detail_screen(self.ctx, self.last_screenshot)
+                or is_agent_story_shelf_screen(self.ctx, self.last_screenshot)
+            ):
+                return self.round_success('返回托管分派', wait=0.1)
             if is_task_complete_banner(self.ctx, self.last_screenshot):
                 if not self._hosting_saw_complete_banner:
                     log.info('剧情阶段检测到「委托/任务完成」横幅提示')
@@ -691,7 +754,12 @@ class CommissionAssistantApp(ZApplication):
         if result.is_success:
             if self._is_hdd_hard_sweep_mode():
                 return self.round_success('返回HDD扫荡', wait=0.2)
-            if self._is_task_hosting_mode():
+            if self._uses_task_hosting_engine():
+                if self._is_agent_story_hosting_mode() and (
+                    is_agent_story_detail_screen(self.ctx, self.last_screenshot)
+                    or is_agent_story_shelf_screen(self.ctx, self.last_screenshot)
+                ):
+                    return self.round_success('返回托管分派', wait=0.2)
                 self._hosting_secondary_ui_rounds += 1
                 if self._hosting_secondary_ui_rounds >= 2:
                     log.info('任务托管检测到误入非 HDD 二级界面（如店铺菜单），自动点击返回退出')
@@ -713,19 +781,19 @@ class CommissionAssistantApp(ZApplication):
         self._hosting_secondary_ui_rounds = 0
         # 排除勘域中的对话（正常勘域大世界已在上方 detect_overworld_screen 交回托管分派；
         # 若走到此处仍命中勘域-菜单，说明处于暗屏教程/叠加对话态，不再盲目 ping-pong 回分派）
-        if not self._is_task_hosting_mode() and not self._is_hdd_hard_sweep_mode():
+        if not self._uses_task_hosting_engine() and not self._is_hdd_hard_sweep_mode():
             result = self.round_by_find_area(self.last_screenshot, '大世界-勘域', '勘域-菜单')
             if result.is_success:
                 return self.round_wait('在勘域中, 不自动点击鼠标', wait=1)
         # 排除主线空洞中的对话
-        if not self._is_task_hosting_mode() and not self._is_hdd_hard_sweep_mode():
+        if not self._uses_task_hosting_engine() and not self._is_hdd_hard_sweep_mode():
             result = self.round_by_find_area(self.last_screenshot, '委托助手', '战斗-菜单')
             if result.is_success:
                 return self.round_wait('在空洞自由行动场景中, 不自动点击鼠标', wait=1)
-        # 判断玩法引导（任务托管 / HDD 扫荡模式下自动翻页/点击右上角红 X 关闭，避免阻塞推进）
+        # 判断玩法引导（任务托管 / HDD 扫荡 / 代理人秘闻托管模式下自动翻页/点击右上角红 X 关闭，避免阻塞推进）
         result = self.check_game_tutorial()
         if result.is_success:
-            if self._is_task_hosting_mode() or self._is_hdd_hard_sweep_mode():
+            if self._uses_task_hosting_engine() or self._is_hdd_hard_sweep_mode():
                 pt, action_label = find_tutorial_action_point(self.last_screenshot)
                 log.info('检测到「%s」玩法引导弹窗，自动点击 %s (%s)', result.status, action_label, pt)
                 self.ctx.controller.click(pt)
@@ -752,7 +820,7 @@ class CommissionAssistantApp(ZApplication):
                     return self.round_success('返回HDD扫荡', wait=0.3)
             else:
                 self._hdd_black_screen_rounds = 0
-        elif self._is_task_hosting_mode():
+        elif self._uses_task_hosting_engine():
             if result.status == '黑屏点击':
                 self._hosting_black_screen_rounds += 1
                 if self._hosting_black_screen_rounds >= 20:
@@ -873,6 +941,11 @@ class CommissionAssistantApp(ZApplication):
 
     @node_from(from_name='委托助手', status='任务托管分派')
     @node_from(from_name='剧情模式', status='返回托管分派')
+    @node_from(from_name='代理人秘闻-前往档案架', success=False)
+    @node_from(from_name='代理人秘闻-扫描档案架', status='已开启秘闻')
+    @node_from(from_name='代理人秘闻-扫描档案架', success=False)
+    @node_from(from_name='代理人秘闻-选集开启', status='已开启秘闻')
+    @node_from(from_name='代理人秘闻-选集开启', success=False)
     @node_from(from_name='任务托管-切换时段', status='继续托管')
     @node_from(from_name='任务托管-切换时段', success=False)
     @node_from(from_name='任务托管-拍照', status='继续托管')
@@ -892,6 +965,21 @@ class CommissionAssistantApp(ZApplication):
         if self.run_mode in [1, 2]:
             self._load_auto_op()
             return self.round_success('自动战斗模式', wait=0.0)
+
+        # -1. 代理人秘闻托管模式：优先识别影像档案架货架 / 秘闻详情 / 剧情专注模式确认框
+        if self._is_agent_story_hosting_mode():
+            if is_agent_story_focus_modal(self.ctx, self.last_screenshot):
+                confirm_pos = find_focus_modal_confirm_pos(self.ctx, self.last_screenshot)
+                log.info('代理人秘闻托管: 识别到剧情专注模式确认弹窗，点击确认 (%s)', confirm_pos)
+                self.ctx.controller.click(confirm_pos)
+                self._agent_story_sweep_visited.clear()
+                return self.round_wait('确认进入剧情专注模式', wait=1.8)
+            if is_agent_story_detail_screen(self.ctx, self.last_screenshot):
+                self._agent_story_ever_opened_archive = True
+                return self.round_success('秘闻详情', wait=0.0)
+            if is_agent_story_shelf_screen(self.ctx, self.last_screenshot):
+                self._agent_story_ever_opened_archive = True
+                return self.round_success('扫描档案架', wait=0.0)
 
         # 0. 检测屏幕上方的「委托完成 / 任务完成 / 委托达成」横幅并记录完成标记
         if is_task_complete_banner(self.ctx, self.last_screenshot):
@@ -998,9 +1086,9 @@ class CommissionAssistantApp(ZApplication):
         #    避免站在 HDD 终端或路人 NPC 前时，未先追踪当前任务就误按交互键抢跑进 HDD
         world_screen = detect_overworld_screen(self.ctx, self.last_screenshot)
         if world_screen is not None:
-            # 若刚检测到「委托完成 / 任务完成」横幅并已返回大世界，直接自动暂停进程
-            # （避免游戏自动切换追踪下一个无关主线任务导致误跑）
-            if self._hosting_saw_complete_banner:
+            # 普通任务托管模式：若刚检测到「委托完成 / 任务完成」横幅并已返回大世界，直接自动暂停进程
+            # 代理人秘闻托管模式：篇章内子目标也会弹出委托完成横幅，改由追踪栏真正清空后自动回影像档案架接下一篇
+            if self._hosting_saw_complete_banner and not self._is_agent_story_hosting_mode():
                 return self._pause_hosting(
                     status='任务已完成，已自动暂停',
                     reason='检测到「委托/任务完成」并已返回大世界',
@@ -1010,8 +1098,12 @@ class CommissionAssistantApp(ZApplication):
             track_info = read_task_track_info(self.ctx, self.last_screenshot)
             if track_info.is_empty:
                 self._hosting_empty_track_rounds += 1
-                # 连续 3 轮确认无任务追踪，过滤阶段切换瞬间的短暂空窗，确认后自动暂停进程
+                # 连续 3 轮确认无任务追踪，过滤阶段切换瞬间的短暂空窗
                 if self._hosting_empty_track_rounds >= 3:
+                    if self._is_agent_story_hosting_mode():
+                        log.info('代理人秘闻托管: 当前无进行中追踪任务，前往影像档案架开启下一未完成秘闻')
+                        self._reset_hosting_stage_for_next_story()
+                        return self.round_success('前往影像档案架', wait=0.0)
                     return self._pause_hosting(
                         status='任务已完成（无追踪目标），已自动暂停',
                         reason='任务追踪栏连续确认已清空，判定当前任务已完成',
@@ -1022,6 +1114,7 @@ class CommissionAssistantApp(ZApplication):
                     wait=1.0,
                 )
 
+            self._hosting_saw_complete_banner = False
             self._hosting_empty_track_rounds = 0
             self._hosting_hdd_mission_selected = False
             if track_info.raw_lines:
@@ -1112,6 +1205,10 @@ class CommissionAssistantApp(ZApplication):
                 and not quest_far_away
                 and is_interact_btn_active(self.ctx, self.last_screenshot)
                 and not is_hdd_terminal_prompt(self.ctx, self.last_screenshot)
+                and (
+                    '档案架' in track_info.summary
+                    or not is_video_archive_world_prompt(self.ctx, self.last_screenshot)
+                )
             ):
                 dist_now = detect_tracking_target(self.ctx, self.last_screenshot, use_yolo=False)
                 if dist_now is not None and dist_now.distance is not None and dist_now.distance > 5.0:
@@ -1304,6 +1401,10 @@ class CommissionAssistantApp(ZApplication):
         self._hosting_prefer_inter_knot = False
 
         if result.success and result.status == TaskHostingTransport.STATUS_NO_TRACKING:
+            if self._is_agent_story_hosting_mode():
+                log.info('代理人秘闻托管: 绳网确认当前无追踪任务，前往影像档案架开启下一未完成秘闻')
+                self._reset_hosting_stage_for_next_story()
+                return self.round_success('前往影像档案架', wait=0.3)
             return self._pause_hosting(
                 status='任务已完成（绳网无追踪目标），已自动暂停',
                 reason='绳网界面确认当前无追踪任务，判定当前任务已完成',
@@ -1954,6 +2055,244 @@ class CommissionAssistantApp(ZApplication):
         op = ExitInBattle(self.ctx, '战斗-挑战结果-失败', '按钮-退出')
         op.execute()
         return self.round_success('超时已退出', wait=1.0)
+
+    # endregion
+
+    # region 代理人秘闻自动托管模式
+
+    def _reset_hosting_stage_for_next_story(self) -> None:
+        """一个秘闻篇章完成后重置大世界任务托管阶段状态，保留档案架扫描记忆继续下一篇。"""
+        self._hosting_empty_track_rounds = 0
+        self._hosting_saw_complete_banner = False
+        self._hosting_last_track_summary = ''
+        self._hosting_last_track_lines = []
+        self._hosting_hdd_mission_selected = False
+        self._hosting_v_locate_done = False
+        self._hosting_just_teleported = False
+        self._hosting_transport_attempts = 0
+        self._hosting_time_change_attempts = 0
+        self._hosting_photo_attempts = 0
+        self._hosting_need_transport = False
+        self._hosting_consecutive_interact_count = 0
+        self._hosting_same_track_interact_count = 0
+        self._hosting_stuck_rounds = 0
+        self._agent_story_tp_done = False
+        self._agent_story_sweep_visited.clear()
+        self._agent_story_last_title = ''
+        self._agent_story_same_title_streak = 0
+        self._agent_story_right_clicks = 0
+
+    @node_from(from_name='任务托管分派', status='前往影像档案架')
+    @node_from(from_name='任务托管-自动传送', status='前往影像档案架')
+    @operation_node(name='代理人秘闻-前往档案架', node_max_retry_times=20)
+    def agent_story_goto_archive(self) -> OperationRoundResult:
+        """前往录像店「影像档案架」并交互打开代理人秘闻货架。"""
+        if is_agent_story_shelf_screen(self.ctx, self.last_screenshot):
+            self._agent_story_ever_opened_archive = True
+            self._agent_story_tp_done = False
+            return self.round_success('已进入档案架')
+        if is_agent_story_detail_screen(self.ctx, self.last_screenshot):
+            self._agent_story_ever_opened_archive = True
+            self._agent_story_tp_done = False
+            return self.round_success('已在秘闻详情')
+
+        # 若角色已经站在影像档案架前，直接按 F 交互打开，无需开地图重传
+        if is_video_archive_world_prompt(self.ctx, self.last_screenshot) and self.node_retry_times < 3:
+            log.info('代理人秘闻托管: 已位于影像档案架前，直接交互打开 (%d/3)', self.node_retry_times + 1)
+            self.ctx.controller.interact(press=True, press_time=0.2, release=True)
+            return self.round_retry('直接交互打开影像档案架', wait=1.2)
+
+        if not self._agent_story_tp_done:
+            self._agent_story_tp_done = True
+            log.info('代理人秘闻托管: 传送至 [录像店 / 影像档案架]')
+            tp_op = Transport(self.ctx, '录像店', '影像档案架')
+            tp_res = tp_op.execute()
+            if tp_res.success:
+                WaitNormalWorld(self.ctx).execute()
+                self.ctx.controller.interact(press=True, press_time=0.2, release=True)
+                return self.round_wait('传送至影像档案架并交互', wait=1.5)
+
+        self.ctx.controller.interact(press=True, press_time=0.2, release=True)
+        return self.round_retry('等待打开影像档案架', wait=1.2)
+
+    @node_from(from_name='任务托管分派', status='扫描档案架')
+    @node_from(from_name='代理人秘闻-前往档案架', status='已进入档案架')
+    @node_from(from_name='代理人秘闻-选集开启', status='返回档案架')
+    @operation_node(name='代理人秘闻-扫描档案架', node_max_retry_times=50)
+    def agent_story_scan_shelf(self) -> OperationRoundResult:
+        """在影像档案架「代理人秘闻」页签中从左到右按顺序检查每盘录像带。"""
+        if is_agent_story_focus_modal(self.ctx, self.last_screenshot):
+            confirm_pos = find_focus_modal_confirm_pos(self.ctx, self.last_screenshot)
+            self.ctx.controller.click(confirm_pos)
+            self._agent_story_sweep_visited.clear()
+            return self.round_success('已开启秘闻', wait=1.8)
+
+        if is_agent_story_detail_screen(self.ctx, self.last_screenshot):
+            return self.round_success('进入秘闻详情')
+
+        if not is_agent_story_shelf_screen(self.ctx, self.last_screenshot):
+            return self.round_retry('等待影像档案架货架画面', wait=0.8)
+
+        # 1. 确保底部选中「代理人秘闻」页签
+        if not is_agent_story_tab_active(self.last_screenshot):
+            log.info('代理人秘闻托管: 切换底部页签至 [代理人秘闻]')
+            self.ctx.controller.click(POS_SHELF_AGENT_TAB)
+            self._agent_story_rewound_to_first = False
+            self._agent_story_rewind_clicks = 0
+            self._agent_story_rewind_seen.clear()
+            return self.round_wait('切换至代理人秘闻页签', wait=0.8)
+
+        cur_title = parse_shelf_current_title(self.ctx, self.last_screenshot)
+
+        # 2. 首次进入档案架先向左退到第一盘录像带，保证严格按顺序从头开始完成
+        if not self._agent_story_rewound_to_first:
+            reached_left_end = (
+                not is_shelf_left_arrow_present(self.last_screenshot)
+                or self._agent_story_rewind_clicks >= 18
+                or (
+                    bool(cur_title)
+                    and cur_title in self._agent_story_rewind_seen
+                    and len(self._agent_story_rewind_seen) >= 2
+                )
+            )
+            if cur_title and cur_title == self._agent_story_last_title:
+                self._agent_story_same_title_streak += 1
+            else:
+                self._agent_story_same_title_streak = 0
+                self._agent_story_last_title = cur_title
+
+            if reached_left_end or self._agent_story_same_title_streak >= 2:
+                self._agent_story_rewound_to_first = True
+                self._agent_story_last_title = ''
+                self._agent_story_same_title_streak = 0
+                log.info('代理人秘闻托管: 已定位至起始录像带 [%s]，开始顺序检查', cur_title or '未知')
+            else:
+                if cur_title:
+                    self._agent_story_rewind_seen.add(cur_title)
+                self._agent_story_rewind_clicks += 1
+                self.ctx.controller.click(POS_SHELF_LEFT_ARROW)
+                return self.round_wait(f'回退查找首位秘闻 ({self._agent_story_rewind_clicks})', wait=0.6)
+
+        # 3. 检查当前录像带是否已完成/已跳过；未检查过则点中央封面进入详情页核验
+        effective_title = cur_title or f'_tape_{self._agent_story_right_clicks}'
+        if effective_title not in self._agent_story_completed_tapes:
+            self._agent_story_current_title = effective_title
+            self._agent_story_last_title = ''
+            self._agent_story_same_title_streak = 0
+            log.info('代理人秘闻托管: 打开录像带 [%s] 检查未完成篇章', effective_title)
+            self.ctx.controller.click(POS_SHELF_CENTER_TAPE)
+            return self.round_wait(f'打开秘闻-{effective_title}', wait=1.0)
+
+        # 4. 当前录像带已确认全部完成或跳过，向右翻下一盘
+        if cur_title and cur_title == self._agent_story_last_title:
+            self._agent_story_same_title_streak += 1
+        else:
+            self._agent_story_same_title_streak = 0
+            self._agent_story_last_title = cur_title
+
+        reached_right_end = (
+            not is_shelf_right_arrow_present(self.last_screenshot)
+            or self._agent_story_same_title_streak >= 2
+            or self._agent_story_right_clicks >= 25
+            or (
+                bool(cur_title)
+                and cur_title in self._agent_story_sweep_visited
+                and len(self._agent_story_sweep_visited) >= 2
+            )
+        )
+        if reached_right_end:
+            log.info(
+                '代理人秘闻托管全部完成！共核验/完成 %d 盘录像带，本次累计开启 %d 个秘闻篇章',
+                len(self._agent_story_completed_tapes),
+                self._agent_story_started_count,
+            )
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_success('代理人秘闻全部完成', wait=1.0)
+
+        if cur_title:
+            self._agent_story_sweep_visited.add(cur_title)
+        self._agent_story_right_clicks += 1
+        log.info('代理人秘闻托管: [%s] 已完成，切换下一盘录像带', effective_title)
+        self.ctx.controller.click(POS_SHELF_RIGHT_ARROW)
+        return self.round_wait(f'翻看下一盘秘闻 ({self._agent_story_right_clicks})', wait=0.7)
+
+    @node_from(from_name='任务托管分派', status='秘闻详情')
+    @node_from(from_name='代理人秘闻-前往档案架', status='已在秘闻详情')
+    @node_from(from_name='代理人秘闻-扫描档案架', status='进入秘闻详情')
+    @operation_node(name='代理人秘闻-选集开启', node_max_retry_times=20)
+    def agent_story_start_episode(self) -> OperationRoundResult:
+        """在单个代理人秘闻详情页查找首个可开启篇章（上/中/下），点击开启并确认进入剧情专注模式。"""
+        if is_agent_story_focus_modal(self.ctx, self.last_screenshot):
+            confirm_pos = find_focus_modal_confirm_pos(self.ctx, self.last_screenshot)
+            self._agent_story_started_count += 1
+            self._agent_story_sweep_visited.clear()
+            log.info(
+                '代理人秘闻托管: 确认进入剧情专注模式 [%s]（本次第 %d 个篇章）',
+                self._agent_story_current_title or '未知',
+                self._agent_story_started_count,
+            )
+            self.ctx.controller.click(confirm_pos)
+            return self.round_success('已开启秘闻', wait=2.0)
+
+        if is_agent_story_shelf_screen(self.ctx, self.last_screenshot):
+            return self.round_success('返回档案架')
+
+        if detect_overworld_screen(self.ctx, self.last_screenshot) is not None:
+            return self.round_success('已开启秘闻', wait=0.8)
+
+        if not is_agent_story_detail_screen(self.ctx, self.last_screenshot):
+            # 已切入开场动画或对话
+            if self.node_retry_times >= 2:
+                return self.round_success('已开启秘闻', wait=0.5)
+            return self.round_retry('等待代理人秘闻详情页', wait=0.8)
+
+        ep = find_next_playable_episode(self.ctx, self.last_screenshot)
+        tape_title = self._agent_story_current_title or '未知秘闻'
+
+        if ep is None:
+            log.info('代理人秘闻托管: [%s] 全部篇章均已完成，返回货架检查下一盘', tape_title)
+            if self._agent_story_current_title:
+                self._agent_story_completed_tapes.add(self._agent_story_current_title)
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_wait('返回影像档案架', wait=1.0)
+
+        start_key = (tape_title, ep.episode_title)
+        clicks = self._agent_story_start_clicks.get(start_key, 0)
+        if clicks >= AGENT_STORY_MAX_START_ATTEMPTS * 2:
+            log.warning(
+                '代理人秘闻托管: [%s / %s] 多次点击开启无响应（可能存在前置条件未满足），跳过该秘闻',
+                tape_title,
+                ep.episode_title,
+            )
+            if self._agent_story_current_title:
+                self._agent_story_completed_tapes.add(self._agent_story_current_title)
+            self.ctx.controller.click(POS_TOP_LEFT_BACK)
+            return self.round_wait('跳过无法开启的秘闻', wait=1.0)
+
+        self._agent_story_start_clicks[start_key] = clicks + 1
+        if clicks % 2 == 0:
+            log.info(
+                '代理人秘闻托管: 选中并点击开启 [%s / %s] (%s)',
+                tape_title,
+                ep.episode_title,
+                ep.action_text,
+            )
+            self.ctx.controller.click(ep.click_pos)
+            return self.round_wait(f'点击开启-{ep.episode_title}', wait=1.0)
+
+        # 若点橙色条仅高亮未弹窗，再补点右下角「下一步」触发剧情专注模式确认框
+        log.info('代理人秘闻托管: 点击右下角「下一步」开启 [%s / %s]', tape_title, ep.episode_title)
+        next_res = self.round_by_find_and_click_area(
+            self.last_screenshot,
+            'HDD',
+            '下一步',
+            pre_delay=0.0,
+            success_wait=1.0,
+            retry_wait=0.0,
+        )
+        if not next_res.is_success:
+            self.ctx.controller.click(POS_DETAIL_NEXT_FALLBACK)
+        return self.round_wait(f'点击下一步-{ep.episode_title}', wait=1.0)
 
     # endregion
 

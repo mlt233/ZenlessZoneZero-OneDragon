@@ -87,6 +87,14 @@ class CommissionAssistantRunInterface(AppRunInterface):
         self.hdd_hard_sweep_mode_opt.value_changed.connect(self._on_hdd_hard_sweep_mode_changed)
         left_layout.addWidget(self.hdd_hard_sweep_mode_opt)
 
+        self.agent_story_hosting_mode_opt = SwitchSettingCard(
+            icon=FluentIcon.VIDEO,
+            title='代理人秘闻托管',
+            content='自动前往影像档案架按顺序开启并托管完成所有未完成的代理人秘闻',
+        )
+        self.agent_story_hosting_mode_opt.value_changed.connect(self._on_agent_story_hosting_mode_changed)
+        right_layout.addWidget(self.agent_story_hosting_mode_opt)
+
         self.dialog_option_opt = ComboBoxSettingCard(
             icon=FluentIcon.CHAT, title='对话选项优先级', options_enum=DialogOptionEnum,
         )
@@ -141,6 +149,7 @@ class CommissionAssistantRunInterface(AppRunInterface):
         self.pause_in_background_opt.init_with_adapter(get_prop_adapter(self.config, 'pause_in_background'))
         self.task_hosting_mode_opt.init_with_adapter(get_prop_adapter(self.config, 'task_hosting_mode'))
         self.hdd_hard_sweep_mode_opt.init_with_adapter(get_prop_adapter(self.config, 'hdd_hard_sweep_mode'))
+        self.agent_story_hosting_mode_opt.init_with_adapter(get_prop_adapter(self.config, 'agent_story_hosting_mode'))
 
         self.dialog_click_interval_opt.init_with_adapter(get_prop_adapter(self.config, 'dialog_click_interval'))
         self.dialog_option_opt.init_with_adapter(get_prop_adapter(self.config, 'dialog_option'))
@@ -159,14 +168,31 @@ class CommissionAssistantRunInterface(AppRunInterface):
         self.after_done_opt.blockSignals(False)
 
     def _on_task_hosting_mode_changed(self, enabled: bool) -> None:
-        if enabled and self.config is not None and self.config.hdd_hard_sweep_mode:
-            self.config.hdd_hard_sweep_mode = False
-            self.hdd_hard_sweep_mode_opt.setValue(False, emit_signal=False)
+        if enabled and self.config is not None:
+            if self.config.hdd_hard_sweep_mode:
+                self.config.hdd_hard_sweep_mode = False
+                self.hdd_hard_sweep_mode_opt.setValue(False, emit_signal=False)
+            if self.config.agent_story_hosting_mode:
+                self.config.agent_story_hosting_mode = False
+                self.agent_story_hosting_mode_opt.setValue(False, emit_signal=False)
 
     def _on_hdd_hard_sweep_mode_changed(self, enabled: bool) -> None:
-        if enabled and self.config is not None and self.config.task_hosting_mode:
-            self.config.task_hosting_mode = False
-            self.task_hosting_mode_opt.setValue(False, emit_signal=False)
+        if enabled and self.config is not None:
+            if self.config.task_hosting_mode:
+                self.config.task_hosting_mode = False
+                self.task_hosting_mode_opt.setValue(False, emit_signal=False)
+            if self.config.agent_story_hosting_mode:
+                self.config.agent_story_hosting_mode = False
+                self.agent_story_hosting_mode_opt.setValue(False, emit_signal=False)
+
+    def _on_agent_story_hosting_mode_changed(self, enabled: bool) -> None:
+        if enabled and self.config is not None:
+            if self.config.task_hosting_mode:
+                self.config.task_hosting_mode = False
+                self.task_hosting_mode_opt.setValue(False, emit_signal=False)
+            if self.config.hdd_hard_sweep_mode:
+                self.config.hdd_hard_sweep_mode = False
+                self.hdd_hard_sweep_mode_opt.setValue(False, emit_signal=False)
 
     def _on_after_done_changed(self, idx: int, value: str) -> None:
         if self.config is not None:
