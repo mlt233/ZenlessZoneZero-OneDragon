@@ -17,6 +17,7 @@ if not getattr(sys, 'frozen', False):
     import gettext
     import glob
     import hashlib
+    import heapq
     import hmac
     import html
     import importlib
