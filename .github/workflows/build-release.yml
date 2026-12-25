@@ -26,6 +26,8 @@ env:
 jobs:
   version:
     if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build') }}
+    permissions:
+      contents: write
     runs-on: windows-latest
     outputs:
       version: ${{ steps.get_version.outputs.version }}
@@ -207,6 +209,8 @@ jobs:
 
   release:
     runs-on: windows-latest
+    permissions:
+      contents: write
     needs:
       - version
       - build
@@ -214,7 +218,7 @@ jobs:
     if: ${{ always() &&
             needs.build.result == 'success' &&
             ((github.event_name == 'workflow_dispatch' && inputs.create_release == true) || startsWith(github.ref, 'refs/tags/')) &&
-            (needs.sign.result == 'success')
+            (needs.sign.result == 'success' || needs.sign.result == 'skipped')
         }}
     steps:
     - name: Checkout code
@@ -253,47 +257,31 @@ jobs:
         tag_name: ${{ needs.version.outputs.version }}
         name: "Release ${{ needs.version.outputs.version }}"
         body: |
-          > 中国大陆用户推荐前往 [CNB（Cloud Native Build）](https://cnb.cool/OneDragon-Anything/ZenlessZoneZero-OneDragon) 下载，速度更快。
-
           ## 安装方式
 
-          不知道怎么选？普通用户请下载「集成启动器」的 `WithRuntime-Full.zip`，解压后运行 `OneDragon-RuntimeLauncher.exe` 即可。
+          **普通用户推荐直接下载「集成启动器完整包」**：
+          - **`ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-WithRuntime-Full.zip`**（推荐）：开箱即用完整包，内置 Python 运行环境、本版本全部源码、模板资源和识别模型，**解压后直接运行 `OneDragon-RuntimeLauncher.exe` 即可**（无需安装 Python 或 Git）。
+          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-WithRuntime.zip`：精简版集成启动器（不含识别模型，需在应用内按需下载模型）。
+          - `ZenlessZoneZero-OneDragon-RuntimeLauncher.zip`：集成启动器运行时更新包（仅 exe + `.runtime`），首次安装请勿下载。
 
-          **集成启动器（推荐，解压即用，无需安装 Python）**
+          **源码启动器（适合已有或需要自行管理源码环境的用户）**：
+          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Full-Environment.zip`：带离线依赖环境的完整源码包。
+          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Full.zip`：不含依赖环境的完整源码包。
+          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Installer.exe`：在线安装器。
 
-          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-WithRuntime-Full.zip` 为完整包，内含运行环境、程序代码和识别模型，无需额外下载模型。首次安装选这个。
-          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-WithRuntime.zip` 为精简包，不含识别模型，模型按需下载。
-          - `ZenlessZoneZero-OneDragon-RuntimeLauncher.zip` 为集成启动器更新包（exe + .runtime），只用于已有环境的就地升级，首次安装不要下载。
+          > **提示**：请勿下载最下方的 `Source code`。本版本为社区自编译构建，未做商业代码签名，首次运行如遇 Windows SmartScreen 拦截，点击「更多信息 -> 仍要运行」即可。
 
-          **源码启动器（需要运行安装器，或自行用源码运行）**
+          ## 本版本主要新增与改进（基于上游 v2.6.2）
 
-          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Installer.exe` 为精简安装程序，运行后会自动下载所需的资源。
-          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Full-Environment.zip` 为带环境的完整包，不需要额外下载资源。
-          - `ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Full.zip` 为完整包，解压后选择解压目录为安装目录，只需要下载环境依赖。
-          - 更新源码启动器：前往主程序【设置】-【资源下载】页面更新，或者下载 `ZenlessZoneZero-OneDragon-Launcher.zip`，解压后替换。
+          - **委托助手 - 任务托管模式**：支持自动 V 键传送、小地图轨迹寻路与 Shift 疾跑、时段切换、拍照任务、剧情与战斗闭环、任务完成自动暂停、HDD 交接暂停及卡死自动暂停保护。
+          - **委托助手 - HDD 困难委托扫荡**：支持从序章·第一章起按顺序自动扫荡所有未完成的困难模式剧情委托。
+          - **委托助手 - 代理人秘闻托管**：支持自动进入录像店影像档案架，按顺序开启并完成所有未完成的代理人秘闻。
+          - **零号空洞 - 枯萎之都托管模式**：自动扫描并通关所有未初通副本与难度，修复呼叫增援角色识别问题。
+          - **零号空洞 - 迷失之地全模式托管**：新增战线肃清 / 特遣调查 0-9 以太活性自动递进通关、祸首歼灭战自动选人/选邦布全扫荡，支持从任意中间界面直接续跑。
+          - **结束后自动执行动作**：应用运行页与委托助手页新增结束后自动关机 / 关闭游戏 / 休眠 / 睡眠选项。
+          - **离线独立运行保护**：已关闭启动器自动检查更新与覆盖同步，避免运行后被覆盖回上游版本。
 
-          __不要下载Source Code__
-
-          安装前请查看 [安装指南](https://one-dragon.com/zzz/zh/quickstart.html)
-          若运行出错请查看 [自助排障指南](https://docs.qq.com/doc/p/7add96a4600d363b75d2df83bb2635a7c6a969b5)
-
-          已有 Mirror酱 CDK？前往 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=ZZZ-OneDragon&source=zzzgh-release) 高速下载
-
-          ## 签名策略 (Code Signing Policy)
-
-          免费代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 颁发
-
-          审批人：[DoctorReid](https://github.com/DoctorReid) [ShadowLemoon](https://github.com/ShadowLemoon)
-
-          Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
-
-          Approvers: [DoctorReid](https://github.com/DoctorReid) [ShadowLemoon](https://github.com/ShadowLemoon)
-
-          ## 隐私政策 (Privacy Policy)
-
-          本程序的隐私政策详见：[隐私政策](.github/PRIVACY.md)。
-
-          See the [Privacy Policy](.github/PRIVACY.md).
+          基础安装与排障参考：[安装指南](https://one-dragon.com/zzz/zh/quickstart.html) | [自助排障指南](https://docs.qq.com/doc/p/7add96a4600d363b75d2df83bb2635a7c6a969b5)
 
         files: |
           ZenlessZoneZero-OneDragon-${{ needs.version.outputs.version }}-Full-Environment.zip

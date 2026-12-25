@@ -190,15 +190,23 @@ def _write_dir_contents(
         zf.write(path, arcname)
 
 
-def _zip_runtime_with_models(runtime_launcher_dir: Path, model_dir: Path, zip_path: Path) -> None:
-    """打包集成启动器，并把 Full 包已准备好的模型叠加到 assets/models。"""
+def _zip_runtime_bundle(
+    runtime_launcher_dir: Path,
+    repo_root: Path,
+    zip_path: Path,
+    *,
+    include_models: bool,
+) -> None:
+    """打包集成启动器，并附带 assets 与默认 config，确保解压即用无需首次 git clone。"""
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     if zip_path.exists():
         zip_path.unlink()
 
+    asset_excludes = None if include_models else {"models/"}
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         _write_dir_contents(zf, runtime_launcher_dir, root_prefix="")
-        _write_dir_contents(zf, model_dir, root_prefix="assets/models")
+        _write_dir_contents(zf, repo_root / "assets", root_prefix="assets", exclude_prefixes=asset_excludes)
+        _write_dir_contents(zf, repo_root / "config", root_prefix="config")
 
 
 def _zip_single_file(file_path: Path, zip_path: Path) -> None:
@@ -362,10 +370,10 @@ def main() -> int:
     runtime_launcher_zip = dist_dir / "ZenlessZoneZero-OneDragon-RuntimeLauncher.zip"
     _zip_dir_contents(runtime_launcher_dir, runtime_launcher_zip, root_prefix="", exclude_prefixes={"src/"})
 
-    # WithRuntime: 集成启动器 + src（首次安装用，无需 git clone）
+    # WithRuntime: 集成启动器 + src + assets（不含模型）+ 默认 config（首次安装解压即用，无需 git clone）
     with_runtime_zip = dist_dir / f"ZenlessZoneZero-OneDragon-{release_version}-WithRuntime.zip"
     _log(f"Create WithRuntime zip: {with_runtime_zip}")
-    _zip_dir_contents(runtime_launcher_dir, with_runtime_zip, root_prefix="")
+    _zip_runtime_bundle(runtime_launcher_dir, repo_root, with_runtime_zip, include_models=False)
 
     # 6. 下载并解压模型到 assets/models
     temp_dir = repo_root / "temp_models"
@@ -379,10 +387,10 @@ def main() -> int:
     # 清理模型下载临时目录，只保留解压后的模型用于后续多个完整包
     shutil.rmtree(temp_dir, ignore_errors=True)
 
-    # 7. WithRuntime-Full：复用 Full 已准备的模型，不重复下载或复制到构建目录
+    # 7. WithRuntime-Full：复用 Full 已准备的 assets（含 models）与默认 config
     with_runtime_full_zip = dist_dir / f"ZenlessZoneZero-OneDragon-{release_version}-WithRuntime-Full.zip"
     _log(f"Create WithRuntime-Full zip: {with_runtime_full_zip}")
-    _zip_runtime_with_models(runtime_launcher_dir, model_dir, with_runtime_full_zip)
+    _zip_runtime_bundle(runtime_launcher_dir, repo_root, with_runtime_full_zip, include_models=True)
 
     # 8. Full 包清单 + 打包（在 repo_root 下打包全部内容；zip 输出在 dist_dir 以避免自包含）
     _log("Generate install manifest (Full)")
